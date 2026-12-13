@@ -44,10 +44,20 @@ vocabulary, so a token missing from the list costs a rejected draft, not a wrong
    has to be refreshed from its PR branch (or, for 0004/0005, rebased by hand).
 3. Build, then gate the result before using it:
    - quality: `llama-perplexity -c 4096 -b 512 -ctk q4_0 -ctv q4_0` on a fixed text, compared with an unpatched
-     build of the same upstream commit. The first build measured 1.5523 against 1.5533 unpatched (±0.0146).
-     Comparing generated text does not work for this model: two correct builds diverge within ~100 characters.
+     build. The first build measured 1.5523 against 1.5533 unpatched (each ±0.0146). The stronger test is the
+     paired per-token comparison on the same text (first build: mean KL 0.0076, same top token 98.6%,
+     log perplexity ratio -0.0003 ± 0.0028). Comparing generated text does not work for this model: two
+     correct builds diverge within 69-420 characters, as does drafting on against off in one build.
    - speed: decode tok/s on a thinking, a code and an edit prompt, three seeds each.
-   - fit: VRAM left with the context nearly full, at each context size in use.
+   - fit: VRAM used after load and at the context limit, at each context size in use. A server that starts
+     with too little free VRAM runs at about a third of its speed from the first request (prompt processing
+     ~200 tok/s); the free VRAM needed after load was 80-96 MiB at 73.7k context and 121-125 MiB at 114k.
+
+## Known limits
+
+- The shortlist was built from English prose and code. For text mostly outside it, drafting is slower than no
+  drafting (measured: Chinese ~40%, Russian ~30%).
+- The shared shortlist logits buffer is only safe with one slot (`-np 1`).
 
 ## Tried and left out
 
