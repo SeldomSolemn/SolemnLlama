@@ -54,7 +54,9 @@ vocabulary, so a token missing from the list costs a rejected draft, not a wrong
 
 It needs the GPU with no llama-server running, and about 14.8 GB of free VRAM. Nothing is changed when a step fails.
 `update.sh check` only fetches and writes `~/.local/state/qwen-stack/update-status`; `update.sh notice` prints
-that as one line for the launcher. The PR patches stay pinned to the copies here: a pull request that changed
+that as one line for the launcher. Both say how many of the new commits touch code this build runs (the ggml
+core, the CPU and Vulkan backends, the llama library with this model's files, `common/`, the server sources);
+other backends, other models, tests, CI, docs and the web UI are not counted. The PR patches stay pinned to the copies here: a pull request that changed
 upstream is not picked up automatically.
 
 ## Moving to a newer upstream by hand
