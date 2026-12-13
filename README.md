@@ -14,6 +14,9 @@ at the commit named in `BASE`.
 | `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
 | `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
 | `shortlist/ids-32k.bin` | The shortlist: 33,367 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. |
+| `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
+| `gate/` | The checks `update.sh` runs: a fixed text for perplexity and `gate.py` (start, answer, tool call, speed). |
+| `systemd/` | User timer that runs `update.sh check` weekly. |
 | `apply.sh` | Makes a source tree: `BASE` + the patches, as a git worktree of an existing llama.cpp clone. |
 | `build.sh` | Builds `llama-server` and `llama-perplexity` and installs to `~/.local/opt/qwen-llama`. |
 
@@ -37,7 +40,24 @@ each file's header), kept here so the build does not depend on those branches st
 The shortlist only limits what the draft head may propose. The main model verifies every token against its full
 vocabulary, so a token missing from the list costs a rejected draft, not a wrong output.
 
-## Moving to a newer upstream
+## Updating
+
+`update.sh update` (the launcher's `qwen-stack --update`) does the steps below by itself:
+
+1. fetches upstream and sorts the patches: applies cleanly / already merged upstream (dropped) / no longer applies (stop);
+2. builds llama-server in a staging tree beside the source tree;
+3. measures perplexity on `gate/ppl.txt` and compares it with the installed build (may be up to 0.005 worse);
+4. starts the installed and the new build in turn on port 8091 and runs `gate/gate.py` on both: a simple answer,
+   a tool call, and decode speed on three fixed prompts (the new build must reach 0.90 of the installed one);
+5. installs only if everything passed, keeps the previous build in `~/.local/opt/qwen-llama.prev`
+   (`update.sh rollback`), records the new `BASE` here and pushes.
+
+It needs the GPU with no llama-server running, and about 14.8 GB of free VRAM. Nothing is changed when a step fails.
+`update.sh check` only fetches and writes `~/.local/state/qwen-stack/update-status`; `update.sh notice` prints
+that as one line for the launcher. The PR patches stay pinned to the copies here: a pull request that changed
+upstream is not picked up automatically.
+
+## Moving to a newer upstream by hand
 
 1. For each PR patch, check whether the pull request has merged. If it has, delete the patch.
 2. Put the new upstream commit in `BASE` and run `apply.sh` into a fresh directory. A patch that no longer applies
