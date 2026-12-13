@@ -39,6 +39,14 @@ classify() {
   rm -rf "$tmp"
 }
 
+# upstream commits in $1..$2 that touch code this build runs: the ggml core, the CPU and Vulkan backends, the llama
+# library with this model's architecture files, common/, the server sources and vendored libraries. Other GPU
+# backends, other model architectures, tests, CI, docs, the web UI and the conversion scripts are left out.
+RELEVANT=(ggml/include ':(glob)ggml/src/*' ggml/src/ggml-vulkan ggml/src/ggml-cpu
+          include ':(glob)src/*' src/models/models.h ':(glob)src/models/qwen4*' ':(glob)src/models/*-base.*'
+          common vendor ':(glob)tools/server/*' ':(exclude,glob)**/*.md')
+relevant_commits() { git -C "$CLONE" log --format='%h %s' "$1..$2" -- "${RELEVANT[@]}"; }
+
 installed_base() { local b; b=$(sed -n 's/^base //p' "$OUT/SOURCE.txt" 2>/dev/null | head -1); echo "${b:-$(cat "$HERE/BASE")}"; }
 
 do_check() {
@@ -49,11 +57,19 @@ do_check() {
   base=$(cat "$HERE/BASE"); head=$(git -C "$CLONE" rev-parse origin/master)
   behind=$(git -C "$CLONE" rev-list --count "$base..$head")
   classify "$head"
+  local rel n_rel=0
+  rel=$(relevant_commits "$base" "$head"); [ -n "$rel" ] && n_rel=$(wc -l <<<"$rel")
   mkdir -p "$STATE"
-  { echo "checked=$(date +%F)"; echo "behind=$behind"; echo "head=$head"
+  { echo "checked=$(date +%F)"; echo "behind=$behind"; echo "relevant=$n_rel"; echo "head=$head"
     echo "merged=$(names "${P_MERGED[@]}")"; echo "conflict=$(names "${P_CONFLICT[@]}")"; } > "$STATUS.tmp"
   mv "$STATUS.tmp" "$STATUS"
   echo "upstream llama.cpp: $behind commits newer than the tuned build's base ($(git -C "$CLONE" rev-parse --short "$base") -> $(git -C "$CLONE" rev-parse --short "$head"))"
+  if [ "$n_rel" -gt 0 ]; then
+    echo "  commits in code this build runs (ggml core, CPU and Vulkan backends, llama library, this model, server): $n_rel"
+    sed 's/^/    /' <<<"$rel" | cut -c1-140
+  elif [ "$behind" -gt 0 ]; then
+    echo "  none of them touch code this build runs (other backends, other models, tests, CI, docs, web UI)"
+  fi
   [ "${#P_MERGED[@]}" -gt 0 ] && echo "  now part of upstream, would be dropped: $(names "${P_MERGED[@]}")"
   [ "${#P_CONFLICT[@]}" -gt 0 ] && echo "  NO LONGER APPLIES: $(names "${P_CONFLICT[@]}") (an update would stop there)"
   [ "${#P_CONFLICT[@]}" -eq 0 ] && [ "$behind" -gt 0 ] && echo "  the remaining patches apply cleanly: $(names "${P_OK[@]}")"
@@ -62,14 +78,18 @@ do_check() {
 
 do_notice() {
   [ -r "$STATUS" ] || return 0
-  local behind checked merged conflict line
+  local behind checked merged conflict line relevant
   behind=$(sed -n 's/^behind=//p' "$STATUS"); checked=$(sed -n 's/^checked=//p' "$STATUS")
+  relevant=$(sed -n 's/^relevant=//p' "$STATUS")
   merged=$(sed -n 's/^merged=//p' "$STATUS"); conflict=$(sed -n 's/^conflict=//p' "$STATUS")
   [[ "$behind" =~ ^[0-9]+$ ]] && [ "$behind" -gt 0 ] || return 0
-  line="tuned build: upstream llama.cpp has $behind newer commits (checked $checked)."
+  line="tuned build: upstream llama.cpp has $behind newer commits"
+  [[ "$relevant" =~ ^[0-9]+$ ]] && line+=", $relevant in code this build runs"
+  line+=" (checked $checked)."
   [ -n "$merged" ] && line+=" Merged upstream since: $merged."
   if [ -n "$conflict" ]; then line+=" A patch no longer applies ($conflict), so qwen-stack --update will stop and needs a hand."
-  else line+=" Update with: qwen-stack --update (5-15 minutes, uses the GPU)."; fi
+  elif [ "$relevant" = 0 ] && [ -z "$merged" ]; then line+=" Nothing to gain from updating yet (details: qwen-stack --check-update)."
+  else line+=" Details: qwen-stack --check-update. Update: qwen-stack --update (5-15 minutes, uses the GPU)."; fi
   echo "$line"
 }
 
@@ -200,7 +220,7 @@ do_update() {
   if [ -z "${QWEN_UPDATE_NO_PUSH:-}" ]; then
     git -C "$HERE" push -q 2>/dev/null && echo "      patches repo updated and pushed" || echo "      patches repo updated locally; the push failed (run: git -C $HERE push)"
   fi
-  { echo "checked=$(date +%F)"; echo "behind=0"; echo "head=$head"; echo "merged="; echo "conflict="; } > "$STATUS"
+  { echo "checked=$(date +%F)"; echo "behind=0"; echo "relevant=0"; echo "head=$head"; echo "merged="; echo "conflict="; } > "$STATUS"
   echo "done: the tuned build is now upstream $(git -C "$CLONE" rev-parse --short "$head") + $(names "${P_OK[@]}")."
   echo "The previous build is kept in $OUT.prev; go back to it with: qwen-stack --rollback"
 }
