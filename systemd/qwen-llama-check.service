@@ -1,0 +1,7 @@
+[Unit]
+Description=Check upstream llama.cpp against the tuned build (git fetch only, nothing is built or installed)
+
+[Service]
+Type=oneshot
+ExecStart=%h/src/qwen-llama-patches/update.sh check
+Nice=10

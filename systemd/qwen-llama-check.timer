@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly check of upstream llama.cpp for the tuned build
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
