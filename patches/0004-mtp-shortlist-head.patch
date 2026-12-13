@@ -1,0 +1,227 @@
+From db268f51fd7b3e22d2242ba6eadf5fe883c5f0ae Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 02:30:44 -0600
+Subject: [PATCH] qwen4exp : MTP head computes the logits of a token shortlist
+ only
+
+With LLAMA_MTP_SHORTLIST=<file of int32 token ids>, the MTP draft graph reads a copy of the listed rows of the output weight and scatters the logits into a full-vocab row of -inf. The draft head then proposes only listed tokens. Without the variable the graph is unchanged.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/models/models.h     |  22 +++++++
+ src/models/qwen4exp.cpp | 142 +++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 163 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/models.h b/src/models/models.h
+index c0ce9005f..bc98a2184 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -7,6 +7,7 @@
+ // note: almost all graphs require at least sqrtf, so include cmath globally
+ #include <cmath>
+ #include <map>
++#include <mutex>
+ 
+ class llama_memory_hybrid_idx_context;
+ 
+@@ -3271,6 +3272,27 @@ struct llama_model_qwen4exp : public llama_model_base {
+     };
+ 
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++
++    // the rows of the output weight for the token ids in the file LLAMA_MTP_SHORTLIST (int32 little-endian, strictly increasing)
++    // the MTP head computes only these logits, so it proposes only these tokens
++    struct mtp_shortlist {
++        ggml_context_ptr        ctx;
++        ggml_backend_buffer_ptr buf;
++
++        ggml_tensor * w      = nullptr; // [n_embd, n_short]
++        ggml_tensor * ids    = nullptr; // I32 [n_short]
++        ggml_tensor * logits = nullptr; // F32 [1, n_vocab], -inf: the graph writes the rows of ids, never the others
++    };
++
++    // made on the first call, nullptr if LLAMA_MTP_SHORTLIST is not set or cannot be used
++    // all contexts share `logits`: two MTP contexts of one model must not compute at the same time
++    const mtp_shortlist * get_mtp_shortlist() const;
++
++private:
++    std::unique_ptr<mtp_shortlist> load_mtp_shortlist(const char * path) const;
++
++    mutable std::once_flag                 mtp_sl_once;
++    mutable std::unique_ptr<mtp_shortlist> mtp_sl;
+ };
+ 
+ struct llama_model_qwen35moe : public llama_model_base {
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 1c21d3060..80f8bc0a8 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -2,9 +2,12 @@
+ #include "llama-impl.h"
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
++#include "llama-mmap.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cinttypes>
++#include <cstdlib>
+ #include <cstring>
+ 
+ // bad metadata must be catchable: GGML_ASSERT aborts the whole process
+@@ -336,6 +339,112 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+     }
+ }
+ 
++std::unique_ptr<llama_model_qwen4exp::mtp_shortlist> llama_model_qwen4exp::load_mtp_shortlist(const char * path) const {
++    if (output == nullptr || output->buffer == nullptr || output->data == nullptr || ggml_n_dims(output) != 2) {
++        throw std::runtime_error("the output weight is not allocated");
++    }
++    for (const auto & dev : devices) {
++        if (dev.is_meta) {
++            throw std::runtime_error("the output weight can be split over devices");
++        }
++    }
++
++    const int64_t n_embd   = output->ne[0];
++    const int64_t n_vocab  = output->ne[1];
++    const size_t  row_size = ggml_row_size(output->type, n_embd);
++
++    if (ggml_needs_scale(output->type) || ggml_nbytes(output) != n_vocab*row_size) {
++        throw std::runtime_error(format("cannot copy rows of a %s output weight", ggml_type_name(output->type)));
++    }
++
++    llama_file file(path, "rb");
++
++    const int64_t n_short = file.size() / 4;
++    if (file.size() % 4 != 0 || n_short < 1024 || n_short >= n_vocab) {
++        throw std::runtime_error(format("the file size %zu is not 4 bytes for each of 1024 to %" PRId64 " token ids", file.size(), n_vocab - 1));
++    }
++
++    std::vector<uint8_t> raw(4*n_short);
++    file.read_raw(raw.data(), raw.size());
++
++    std::vector<int32_t> ids(n_short);
++    for (int64_t i = 0; i < n_short; i++) {
++        const uint8_t * p = raw.data() + 4*i;
++        ids[i] = (int32_t) (p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24);
++        if (ids[i] < 0 || ids[i] >= n_vocab || (i > 0 && ids[i] <= ids[i - 1])) {
++            throw std::runtime_error(format("token id %d at index %" PRId64 " is out of range or not above the id before it", ids[i], i));
++        }
++    }
++
++    auto sl = std::make_unique<mtp_shortlist>();
++
++    ggml_init_params params = {
++        /*.mem_size   =*/ 3*ggml_tensor_overhead(),
++        /*.mem_buffer =*/ nullptr,
++        /*.no_alloc   =*/ true,
++    };
++    sl->ctx.reset(ggml_init(params));
++    if (!sl->ctx) {
++        throw std::runtime_error("failed to create the ggml context");
++    }
++
++    sl->w      = ggml_new_tensor_2d(sl->ctx.get(), output->type, n_embd, n_short);
++    sl->ids    = ggml_new_tensor_1d(sl->ctx.get(), GGML_TYPE_I32, n_short);
++    sl->logits = ggml_new_tensor_2d(sl->ctx.get(), GGML_TYPE_F32, 1, n_vocab);
++    ggml_set_name(sl->w,      "mtp_shortlist_output");
++    ggml_set_name(sl->ids,    "mtp_shortlist_ids");
++    ggml_set_name(sl->logits, "mtp_shortlist_logits");
++
++    sl->buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(sl->ctx.get(), ggml_backend_buffer_get_type(output->buffer)));
++    if (!sl->buf) {
++        throw std::runtime_error("failed to allocate the buffer");
++    }
++    // as weights, the ops that read the tensors run on the device of the output weight
++    ggml_backend_buffer_set_usage(sl->buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++
++    const std::vector<float> masked(n_vocab, -INFINITY);
++    ggml_backend_tensor_set(sl->ids,    ids.data(),    0, ggml_nbytes(sl->ids));
++    ggml_backend_tensor_set(sl->logits, masked.data(), 0, ggml_nbytes(sl->logits));
++
++    // copy the rows in spans of up to n_chunk rows of the output weight: a device grows its staging buffer to the largest transfer
++    const int64_t n_chunk = std::max<int64_t>(1, 4*1024*1024 / row_size);
++    std::vector<uint8_t> rows(n_chunk*row_size);
++    for (int64_t i = 0; i < n_short;) {
++        int64_t j = i + 1;
++        while (j < n_short && ids[j] - ids[i] < n_chunk) {
++            j++;
++        }
++        ggml_backend_tensor_get(output, rows.data(), ids[i]*row_size, (ids[j - 1] - ids[i] + 1)*row_size);
++        // pack the rows of the span, a row never moves up
++        for (int64_t k = i + 1; k < j; k++) {
++            memmove(rows.data() + (k - i)*row_size, rows.data() + (ids[k] - ids[i])*row_size, row_size);
++        }
++        ggml_backend_tensor_set(sl->w, rows.data(), i*row_size, (j - i)*row_size);
++        i = j;
++    }
++
++    LLAMA_LOG_INFO("%s: the MTP head computes %" PRId64 " of %" PRId64 " logits, %s output rows = %.2f MiB\n", __func__,
++            n_short, n_vocab, ggml_backend_buffer_name(sl->buf.get()), ggml_nbytes(sl->w)/1024.0/1024.0);
++
++    return sl;
++}
++
++const llama_model_qwen4exp::mtp_shortlist * llama_model_qwen4exp::get_mtp_shortlist() const {
++    std::call_once(mtp_sl_once, [this]() {
++        const char * path = getenv("LLAMA_MTP_SHORTLIST");
++        // without allocated weights (memory fitting) there are no rows to copy
++        if (path == nullptr || path[0] == '\0' || no_alloc()) {
++            return;
++        }
++        try {
++            mtp_sl = load_mtp_shortlist(path);
++        } catch (const std::exception & err) {
++            LLAMA_LOG_WARN("get_mtp_shortlist: LLAMA_MTP_SHORTLIST='%s' is not used, the MTP head computes all logits: %s\n", path, err.what());
++        }
++    });
++    return mtp_sl.get();
++}
++
+ std::unique_ptr<llm_graph_context> llama_model_qwen4exp::build_arch_graph(const llm_graph_params & params) const {
+     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
+         return std::make_unique<graph_mtp>(params);
+@@ -682,7 +791,38 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
+-    cur = build_lora_mm(model.output, cur);
++    // one output row only: n_outputs is part of the graph reuse key, and set_rows scatters a single row of logits
++    const auto * sl = cur->ne[1] == 1 ? static_cast<const llama_model_qwen4exp &>(model).get_mtp_shortlist() : nullptr;
++    if (sl) {
++        // the short weight is a plain copy: no LoRA delta, no scales, no input transform
++        bool plain = get_weight_scale(model.output) == nullptr && get_input_scale(model.output) == nullptr &&
++                (hdmd == nullptr || hdmd->rot.count(model.output) == 0);
++        for (const auto & lora : *loras) {
++            plain = plain && lora.first->get_weight(model.output) == nullptr;
++        }
++        if (!plain) {
++            static std::atomic<bool> warned{false};
++            if (!warned.exchange(true)) {
++                LLAMA_LOG_WARN("%s: the output weight has a LoRA, a scale or an input transform: LLAMA_MTP_SHORTLIST is not used, the MTP head computes all logits\n", __func__);
++            }
++            sl = nullptr;
++        }
++    }
++
++    if (sl) {
++        // as build_lora_mm does for a weight without LoRA: the logits of the listed tokens are the same as with the full weight
++        cur = ggml_mul_mat(ctx0, sl->w, cur); // [n_short, 1]
++        if (sl->w->type == GGML_TYPE_NVFP4) {
++            ggml_prec_set_acc(cur, GGML_PREC_BF16);
++        }
++        prec_policy.apply(cur, model.output);
++
++        // scatter into the -inf logits of the model: [1, n_short] rows -> [1, n_vocab]
++        cur = ggml_set_rows(ctx0, sl->logits, ggml_reshape_2d(ctx0, cur, 1, cur->ne[0]), sl->ids);
++        cur = ggml_reshape_2d(ctx0, cur, sl->logits->ne[1], 1);
++    } else {
++        cur = build_lora_mm(model.output, cur);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
+-- 
+2.56.1
+

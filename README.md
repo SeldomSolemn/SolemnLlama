@@ -1,0 +1,56 @@
+# qwen-llama-patches
+
+Patches and build recipe for a tuned `llama-server` (Vulkan) that runs a Qwen4-35B-A3B GGUF with its MTP draft
+head on one 16 GB AMD card. Everything here applies on top of upstream [llama.cpp](https://github.com/ggml-org/llama.cpp)
+at the commit named in `BASE`.
+
+## Contents
+
+| File | What it is |
+|---|---|
+| `BASE` | Upstream commit the patches apply to. |
+| `patches/0001-pr34202-…` | Upstream PR #34202: the draft context shares the target's compute buffers (less VRAM). |
+| `patches/0002-pr34454-…` | Upstream PR #34454: async uploads written directly into host-visible buffers. |
+| `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
+| `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
+| `shortlist/ids-32k.bin` | The shortlist: 33,367 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. |
+| `apply.sh` | Makes a source tree: `BASE` + the patches, as a git worktree of an existing llama.cpp clone. |
+| `build.sh` | Builds `llama-server` and `llama-perplexity` and installs to `~/.local/opt/qwen-llama`. |
+
+The three PR patches are squashed copies of other people's open pull requests (authors and head commits are in
+each file's header), kept here so the build does not depend on those branches staying as they were. MIT, as llama.cpp.
+
+## Build
+
+    git clone https://github.com/ggml-org/llama.cpp ~/src/llama.cpp     # once
+    ./apply.sh ~/src/llama.cpp ~/src/llama-final
+    ./build.sh ~/src/llama-final
+
+## Run
+
+    LD_LIBRARY_PATH=~/.local/opt/qwen-llama/bin LLAMA_MTP_SHORTLIST=~/.local/opt/qwen-llama/ids-32k.bin \
+    ~/.local/opt/qwen-llama/bin/llama-server -m <model.gguf> -dev Vulkan0 -ngl 99 --n-cpu-moe 0 \
+      -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 -c <ctx> -np 1 -b 512 -ub 256 \
+      --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic \
+      --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0 --jinja
+
+The shortlist only limits what the draft head may propose. The main model verifies every token against its full
+vocabulary, so a token missing from the list costs a rejected draft, not a wrong output.
+
+## Moving to a newer upstream
+
+1. For each PR patch, check whether the pull request has merged. If it has, delete the patch.
+2. Put the new upstream commit in `BASE` and run `apply.sh` into a fresh directory. A patch that no longer applies
+   has to be refreshed from its PR branch (or, for 0004/0005, rebased by hand).
+3. Build, then gate the result before using it:
+   - quality: `llama-perplexity -c 4096 -b 512 -ctk q4_0 -ctv q4_0` on a fixed text, compared with an unpatched
+     build of the same upstream commit. The first build measured 1.5523 against 1.5533 unpatched (±0.0146).
+     Comparing generated text does not work for this model: two correct builds diverge within ~100 characters.
+   - speed: decode tok/s on a thinking, a code and an edit prompt, three seeds each.
+   - fit: VRAM left with the context nearly full, at each context size in use.
+
+## Tried and left out
+
+- PR #33873 (indexer bypass): the only patch that moved perplexity (1.5589).
+- Fused Vulkan kernels for this architecture: ~6% on passes without a draft, nothing with drafting, different numerics.
+- PR #34261: no measurable gain.
