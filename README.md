@@ -4,6 +4,22 @@ Patches and build recipe for a tuned `llama-server` (Vulkan) that runs a Qwen4-3
 head on one 16 GB AMD card. Everything here applies on top of upstream [llama.cpp](https://github.com/ggml-org/llama.cpp)
 at the commit named in `BASE`.
 
+## What it does
+
+Measured on a Ryzen 7 5800X with one Radeon RX 9070 XT 16 GB (Mesa RADV), decode speed in tokens per second,
+three seeds, idle desktop. "Before" is the stock llama.cpp package with 0 / 4 / 7 expert layers kept in system RAM.
+
+| Mode | Context | Before: think / code / edit | After: think / code / edit |
+|---|---|---|---|
+| short | 32,768 | 138 / 145 / 219 | 155 / 176 / 299 |
+| everyday | 73,728 | 79 / 87 / 128 | 158 / 176 / 271 |
+| full | 131,072 | 71 / 74 / 108 | 160 / 175 / 274 |
+
+Perplexity on a fixed text is 1.5533 before and 1.5523 after (each ±0.0146). The rows are in `bench/results.tsv`;
+how to read them, and what else was measured, is in `bench/README.md` and `docs/notes.md`.
+
+This is one model on one card. Nothing here was tested on other hardware.
+
 ## Contents
 
 | File | What it is |
@@ -13,10 +29,13 @@ at the commit named in `BASE`.
 | `patches/0002-pr34454-…` | Upstream PR #34454: async uploads written directly into host-visible buffers. |
 | `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
 | `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
-| `shortlist/ids-32k.bin` | The shortlist: 33,367 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. |
+| `shortlist/ids-32k.bin` | The shortlist: 33,367 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin` and `ids-64k.bin` are the other two sizes that were tried. |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
 | `gate/` | The checks `update.sh` runs: a fixed text for perplexity and `gate.py` (start, answer, tool call, speed). |
 | `systemd/` | User timer that runs `update.sh check` weekly. |
+| `launcher/` | `qwen-stack`: starts the server in one of four modes, picking its settings from the free VRAM. |
+| `bench/` | The benchmark scripts and every result row, dead ends included. |
+| `docs/notes.md` | What was measured: the VRAM cliff, the quality checks, known limits. |
 | `apply.sh` | Makes a source tree: `BASE` + the patches, as a git worktree of an existing llama.cpp clone. |
 | `build.sh` | Builds `llama-server` and `llama-perplexity` and installs to `~/.local/opt/qwen-llama`. |
 
