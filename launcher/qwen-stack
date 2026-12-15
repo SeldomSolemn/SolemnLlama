@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODEL=${QWEN_MODEL:-$HOME/llm/qwen4-q8ngram/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf}   # the GGUF (first part)
+LLAMA_PORT=${QWEN_STACK_PORT:-8081}   # QWEN_STACK_PORT is for testing the launcher beside a running server
+LOGDIR="$HOME/.local/state/qwen-stack"
+mkdir -p "$LOGDIR"
+LOG="$LOGDIR/llama.log"; [ "$LLAMA_PORT" != 8081 ] && LOG="$LOGDIR/llama-$LLAMA_PORT.log"
+
+# --- modes (RX 9070 XT only; decode tok/s measured 2026-12-13 by two independent runs) ---
+#   (no flag)    131072 ctx, 10 CPU layers, system llama-server, flags unchanged from the original launcher
+#   --short       32768 ctx   think/code ~140-180 tok/s, edits ~270-300, prompt ~2500/s      (was 130-148 / 223 / 2700)
+#   --everyday    73728 ctx   think/code ~150-180 tok/s, edits ~250-275, prompt ~1700-2050/s (was 79-87 / 128 / 1250)
+#   --full       131072 ctx   think/code ~147-175 tok/s, edits ~255-275, prompt ~1700-2000/s (was 71-75 / 108 / 950)
+#   --desk       145408 ctx   the big context: twice everyday's, paid for with the draft head's VRAM (2026-12-14:
+#                 was 72704 with ~590 MiB more VRAM free than everyday; now ~260 MiB free, ~150 when full).
+#                 No draft head (n-gram drafting only): code ~25% slower than everyday, prose ~6%, prompt speed
+#                 the same, answers the same (measured 2026-12-14 with a video playing: 121 / 120 tok/s against
+#                 163 / 127). Its context is 1,024 tokens under everyday's so that the two can be told apart.
+#   --stop       stop the llama-server on port $LLAMA_PORT (needed before switching modes)
+#   --update     move the tuned build to the newest upstream llama.cpp: build, check, install only if the checks pass
+#   --rollback   go back to the build that --update replaced
+#   --check-update   see how far behind upstream the tuned build is (also runs weekly from a user timer)
+#   The lower ends are with the desktop in use, the upper ends with it idle.
+#
+# The three modes run the tuned llama-server in $TUNED (see its README.md) with every expert layer on the GPU:
+#   - the VRAM for that comes from a small draft batch, a 4-bit draft KV cache and, when VRAM is short,
+#     -b 512 -ub 256 (slower prompt processing, same decode). Context sizes are unchanged.
+#   - drafts are verified by the main model as before; the draft side got cheaper and better accepted:
+#     rejection-sampled drafts, an n-gram drafter for copied text, and a draft head that proposes from a
+#     32k-token shortlist (LLAMA_MTP_SHORTLIST; built from English prose and code, so drafting does not help
+#     other languages and costs some speed there).
+#   - all experts on the GPU has a cliff: a server that STARTS with too little free VRAM runs at about a third
+#     of the speed from the first request and never recovers (apps that take VRAM later only cost 3-20%).
+#     So the launcher (1) picks the number of expert layers to keep in RAM from the free VRAM, and
+#     (2) checks the prompt speed right after the start and restarts with one more layer in RAM if it collapsed.
+#   QWEN_CPU_LAYERS=N starts with exactly N expert layers in RAM instead of the launcher's own pick
+#   (full with 1 layer: ~116-120 tok/s and ~200 MiB more headroom).
+# OC_CTX is what OpenCode is told. One slot (-np 1): each request gets the whole context, a second one waits.
+#   - sleep: after SLEEP seconds without a request the server unloads the model and frees the VRAM
+#     (--sleep-idle-seconds); the process and the port stay, and the next request loads the model again, so
+#     that request waits for the load and the cached conversation is gone. QWEN_SLEEP_SECONDS=N changes the
+#     time for one start, QWEN_SLEEP_SECONDS=0 turns it off. The wake-up reloads with the layer split chosen at
+#     the start and is not followed by the start check: if other programs took VRAM meanwhile it can come back
+#     at the slow speed described above (then: qwen-stack --stop and start again).
+TUNED="$HOME/.local/opt/qwen-llama"
+SLEEP=${QWEN_SLEEP_SECONDS:-300}; [[ "$SLEEP" =~ ^[0-9]+$ ]] || SLEEP=300
+SLEEP_ARGS=(); [ "$SLEEP" -gt 0 ] && SLEEP_ARGS=(--sleep-idle-seconds "$SLEEP")
+MODE=default; CTX=131072; NCMOE=10; OC_CTX=131072; OC_OUT=32768; SLOTS=()
+# drafting in the tuned modes: the model's draft head plus an n-gram drafter for copied text
+SPEC=(--spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0)
+# REQ512 / REQ256: MiB of free VRAM a healthy all-GPU start needs with -ub 512 / -ub 256 (0 = not offered).
+#   short, everyday: VRAM used at the context limit (measured twice, within 35 MiB).
+#   full: 15120 used after load + 138 that must still be free (cliff measured at 121-125 MiB for 114k context
+#   and 80-96 for 73.7k; 138 is the extrapolation to 131k, and the start check below covers the error).
+# ROOM: MiB to keep free beyond that before choosing the bigger prompt batch (everyday: room for a browser).
+REQ512=0; REQ256=0; ROOM=0
+case "${1:-}" in
+  "")         ;;
+  --short)    MODE=short;    CTX=32768;  OC_CTX=32000;  OC_OUT=8192;  REQ512=14555; REQ256=14404; ROOM=150 ;;
+  --everyday) MODE=everyday; CTX=73728;  OC_CTX=73000;  OC_OUT=16384; REQ512=14952; REQ256=14741; ROOM=450 ;;
+  --full)     MODE=full;     CTX=131072; OC_CTX=131072; OC_OUT=32768; REQ512=0;     REQ256=15258; ROOM=0   ;;
+  # desk: always the small prompt batch. No draft head. 14730 = the 14596 MiB it took at 145408 context plus the
+  # ~130 it grew with the context full (measured 2026-12-14); with less free, expert layers go to RAM as elsewhere.
+  --desk)     MODE=desk;     CTX=145408; OC_CTX=144000; OC_OUT=32768; REQ512=0;     REQ256=14730; ROOM=0
+              SPEC=(--spec-type ngram-mod) ;;
+  --stop)     MODE=stop ;;
+  --update)   MODE=update ;;
+  --rollback) MODE=rollback ;;
+  --check-update) MODE=check ;;
+  *) echo "usage: qwen-stack [--short | --everyday | --desk | --full | --stop | --update | --rollback | --check-update]"; exit 2 ;;
+esac
+
+# llama-server processes that own our port (bash regex on the full command line)
+server_pids() {
+  local p
+  for p in $(pgrep -x llama-server || true); do
+    [[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" =~ "--port $LLAMA_PORT " ]] && echo "$p"
+  done
+  return 0
+}
+
+stop_server() {
+  local pids i
+  pids=$(server_pids)
+  [ -z "$pids" ] && return 1
+  kill $pids
+  for i in $(seq 1 30); do [ -z "$(server_pids)" ] && break; sleep 1; done
+  [ -n "$(server_pids)" ] && kill -9 $(server_pids)
+  return 0
+}
+
+if [ "$MODE" = stop ]; then
+  if stop_server; then echo "llama-server stopped"; else echo "no llama-server on port $LLAMA_PORT"; fi
+  exit 0
+fi
+
+# the tuned build's patches, build recipe and update script live in this repo
+PATCHES="$HOME/src/qwen-llama-patches"
+case "$MODE" in update|rollback|check)
+  [ -x "$PATCHES/update.sh" ] || { echo "the update script is missing: $PATCHES/update.sh"; exit 1; }
+  case "$MODE" in
+    update)   MODEL="$MODEL" exec "$PATCHES/update.sh" update ;;
+    rollback) exec "$PATCHES/update.sh" rollback ;;
+    check)    exec "$PATCHES/update.sh" check ;;
+  esac ;;
+esac
+
+wait_ready() {
+  local i
+  echo -n "waiting for llama-server"
+  for i in $(seq 1 150); do
+    if curl -sf "http://127.0.0.1:$LLAMA_PORT/health" >/dev/null 2>&1; then echo " ready"; return 0; fi
+    if [ -n "$server_pid" ] && ! kill -0 "$server_pid" 2>/dev/null; then
+      echo " llama-server died — last log lines:"
+      tail -n 20 "$LOG"
+      exit 1
+    fi
+    echo -n "."; sleep 2
+  done
+  echo " TIMEOUT — see $LOG"; exit 1
+}
+
+# prompt-processing speed in tok/s on a ~1,300-token prompt, best of two runs (the first one also warms up).
+# Healthy: 1,000+ with all experts on the GPU, 500+ with expert layers in RAM. Out of VRAM: about 200.
+probe() {
+  local body r s n best=0 i
+  body="{\"prompt\":\"$(printf 'The quick brown fox jumps over the lazy dog near the quiet river bank. %.0s' {1..80})\",\"n_predict\":4,\"cache_prompt\":false}"
+  for i in 1 2; do
+    r=$(curl -s -m 300 "http://127.0.0.1:$LLAMA_PORT/completion" -H 'Content-Type: application/json' -d "$body" || true)
+    s=$(sed -n 's/.*"prompt_per_second":\([0-9]\+\).*/\1/p' <<<"$r" | head -1)
+    n=$(sed -n 's/.*"prompt_n":\([0-9]\+\).*/\1/p' <<<"$r" | head -1)
+    if [ -n "$s" ] && [ "${n:-0}" -ge 300 ] && [ "$s" -gt "$best" ]; then best=$s; fi
+  done
+  echo "$best"
+}
+
+# --- zero-telemetry env for opencode ---
+export OPENCODE_DISABLE_AUTOUPDATE=1
+export OPENCODE_DISABLE_MODELS_FETCH=1
+export OPENCODE_DISABLE_FREE_MODELS=1
+export OPENCODE_DISABLE_FFF=1
+
+# tell OpenCode the context this mode really has (opencode.json says 131072); read in --standalone mode
+if [ "$OC_CTX" != 131072 ]; then
+  export OPENCODE_CONFIG_CONTENT="{\"providers\":{\"local\":{\"models\":{\"qwen4-35b\":{\"limit\":{\"context\":$OC_CTX,\"output\":$OC_OUT}}}}}}"
+fi
+
+# the three modes are sized for the 9070 XT alone: pin to it, and hide any other GPU's device nodes from
+# llama-server (a dead or flaky second card otherwise hangs Vulkan startup, or gets layers assigned to it)
+PIN=(); WRAP=(); main=""
+if [ "$MODE" != default ]; then
+  PIN=(-dev Vulkan0)
+  best=0
+  for d in /sys/class/drm/renderD*; do
+    v=$(timeout 2 cat "$d/device/mem_info_vram_total" 2>/dev/null || echo 0)
+    if [ "${v:-0}" -gt "$best" ]; then best=$v; main=$d; fi
+  done
+  for d in /sys/class/drm/renderD*; do
+    [ "$d" = "$main" ] && continue
+    WRAP+=(--bind /dev/null "/dev/dri/$(basename "$d")")
+    for c in "$d"/device/drm/card*; do [ -e "$c" ] && WRAP+=(--bind /dev/null "/dev/dri/$(basename "$c")"); done
+  done
+  if [ "${#WRAP[@]}" -gt 0 ]; then
+    command -v bwrap >/dev/null || { echo "a second GPU is present and bwrap is not installed; cannot hide it"; exit 1; }
+    WRAP=(bwrap --dev-bind / / "${WRAP[@]}" --)
+  fi
+fi
+
+# --- llama-server ---
+server_pid=""
+if ss -ltn 2>/dev/null | grep -q "127.0.0.1:$LLAMA_PORT "; then
+  running=$(for p in $(server_pids); do tr '\0' ' ' < "/proc/$p/cmdline"; done)
+  if [ "$MODE" = default ]; then
+    same=0; [[ "$running" =~ "-c $CTX " && "$running" =~ "--n-cpu-moe $NCMOE " && ! "$running" =~ "$TUNED/bin/llama-server" ]] && same=1
+  else
+    same=0; [[ "$running" =~ "-c $CTX " && "$running" =~ "$TUNED/bin/llama-server" ]] && same=1
+  fi
+  if [[ -n "$running" && "$same" = 0 ]]; then
+    echo "llama-server is already running with different settings than this mode ($MODE, -c $CTX)."
+    echo "Stop it first with: qwen-stack --stop"
+    exit 1
+  fi
+  echo "llama-server already listening on $LLAMA_PORT"
+elif [ "$MODE" = default ]; then
+  # original behaviour: system llama-server, original flags
+  echo "starting llama-server (mode: $MODE, ctx $CTX, $NCMOE CPU expert layers)..."
+  nohup "${WRAP[@]}" llama-server \
+    -m "$MODEL" \
+    "${PIN[@]}" \
+    -ngl 99 --n-cpu-moe "$NCMOE" \
+    -ot per_layer_token_embd=CPU \
+    -fa on -ctk q4_0 -ctv q4_0 \
+    -c "$CTX" "${SLOTS[@]}" \
+    --spec-type draft-mtp --jinja \
+    --reasoning-effort xhigh \
+    --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+    --host 127.0.0.1 --port "$LLAMA_PORT" \
+    > "$LOG" 2>&1 &
+  server_pid=$!
+  echo "  pid $server_pid  log: $LOG"
+else
+  if [ ! -x "$TUNED/bin/llama-server" ] || [ ! -r "$TUNED/ids-32k.bin" ]; then
+    echo "the tuned llama-server is missing from $TUNED (bin/llama-server, ids-32k.bin)."
+    echo "Rebuild it with $TUNED/rebuild.sh, or use the previous launcher: ~/.local/bin/qwen-stack.bak-20261213-modes-v4-pre-tuned"
+    exit 1
+  fi
+
+  # one line if the weekly check found newer upstream commits (reads a status file, no network)
+  [ -x "$PATCHES/update.sh" ] && "$PATCHES/update.sh" notice 2>/dev/null || true
+
+  # pick the prompt batch and the number of expert layers to keep in RAM from the VRAM that is free right now
+  total=$(cat "$main/device/mem_info_vram_total"); used=$(cat "$main/device/mem_info_vram_used")
+  free=$(( (total - used) / 1048576 ))
+  SAVE=(0 199 381 599 807 1020 1235 1450 1665 1880 2095)   # MiB freed by keeping the experts of the first N layers in RAM (1-4 measured)
+  MAXMOE=10; NCMOE=0
+  if [ "$REQ512" -gt 0 ] && [ "$free" -ge $(( REQ512 + ROOM )) ]; then
+    UB=512; BATCH=2048; req=$REQ512
+  else
+    UB=256; BATCH=512; req=$REQ256
+    while [ $(( free + SAVE[NCMOE] )) -lt "$req" ] && [ "$NCMOE" -lt "$MAXMOE" ]; do NCMOE=$(( NCMOE + 1 )); done
+    if [ $(( free + SAVE[NCMOE] )) -lt "$req" ]; then
+      echo "VRAM: only $free MiB free; $MODE needs $req for full speed and does not fit even with $MAXMOE expert layers in RAM."
+      echo "Free some VRAM (close GPU-heavy apps) and try again."
+      exit 1
+    fi
+  fi
+  if [[ "${QWEN_CPU_LAYERS:-}" =~ ^[0-9]+$ ]] && [ "$QWEN_CPU_LAYERS" -le "$MAXMOE" ]; then
+    NCMOE=$QWEN_CPU_LAYERS; echo "QWEN_CPU_LAYERS=$NCMOE: starting with that many expert layers in RAM"
+  fi
+  echo "VRAM: $free MiB free now; $MODE needs $req with all experts on the GPU (-ub $UB) -> $NCMOE expert layers in RAM"
+
+  while :; do
+    echo "starting llama-server (mode: $MODE, ctx $CTX, $NCMOE CPU expert layers)..."
+    nohup env LD_LIBRARY_PATH="$TUNED/bin" LLAMA_MTP_SHORTLIST="$TUNED/ids-32k.bin" \
+      "${WRAP[@]}" "$TUNED/bin/llama-server" \
+      -m "$MODEL" \
+      "${PIN[@]}" \
+      -ngl 99 --n-cpu-moe "$NCMOE" \
+      -ot per_layer_token_embd=CPU \
+      -fa on -ctk q4_0 -ctv q4_0 \
+      -c "$CTX" -np 1 -b "$BATCH" -ub "$UB" \
+      "${SPEC[@]}" \
+      --jinja \
+      --reasoning-effort xhigh \
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+      "${SLEEP_ARGS[@]}" \
+      --host 127.0.0.1 --port "$LLAMA_PORT" \
+      > "$LOG" 2>&1 &
+    server_pid=$!
+    echo "  pid $server_pid  log: $LOG"
+    wait_ready
+
+    # start check: a server that did not fit in VRAM processes prompts at about 200 tok/s instead of 500-2,500
+    speed=$(probe)
+    left=$(( (total - $(cat "$main/device/mem_info_vram_used")) / 1048576 ))
+    if [ "$speed" -eq 0 ]; then
+      echo "start check: could not measure the prompt speed; carrying on ($left MiB VRAM free)"; break
+    elif [ "$speed" -ge 400 ]; then
+      echo "start check: OK (prompt speed $speed tok/s, $left MiB VRAM free)"; break
+    fi
+    stop_server || true
+    if [ "$NCMOE" -ge "$MAXMOE" ]; then
+      echo "start check: prompt speed $speed tok/s: the model does not fit in VRAM even with $MAXMOE expert layers in RAM."
+      echo "Server stopped. Free some VRAM (close GPU-heavy apps) and try again."
+      exit 1
+    fi
+    NCMOE=$(( NCMOE + 1 ))
+    echo "start check: prompt speed $speed tok/s: the model did not fit in VRAM. Restarting with $NCMOE expert layers in RAM."
+  done
+  if [ "$NCMOE" -gt 0 ]; then
+    echo "  note: $NCMOE expert layer(s) in RAM, so this is slower than the mode can be (1 layer ~120 tok/s, 2 ~105, 3+ ~95)."
+    echo "        For full speed close GPU-heavy apps and restart: qwen-stack --stop, then qwen-stack --$MODE"
+  fi
+  checked=1
+fi
+
+# --- wait for llama-server health (the tuned modes have done it above) ---
+[ -n "${checked:-}" ] || wait_ready
+
+# QWEN_STACK_NO_UI=1: the server is up, leave it running and stop here (for use from other programs)
+if [ -n "${QWEN_STACK_NO_UI:-}" ]; then
+  echo "llama-server is up on port $LLAMA_PORT (mode: $MODE); not opening OpenCode"
+  exit 0
+fi
+
+# --- launch OpenCode TUI in this terminal (standalone = private server, no phone-home background service) ---
+exec opencode --standalone
