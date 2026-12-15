@@ -6,7 +6,6 @@ Subject: [PATCH] qwen4exp : MTP head computes the logits of a token shortlist
 
 With LLAMA_MTP_SHORTLIST=<file of int32 token ids>, the MTP draft graph reads a copy of the listed rows of the output weight and scatters the logits into a full-vocab row of -inf. The draft head then proposes only listed tokens. Without the variable the graph is unchanged.
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
  src/models/models.h     |  22 +++++++
  src/models/qwen4exp.cpp | 142 +++++++++++++++++++++++++++++++++++++++-

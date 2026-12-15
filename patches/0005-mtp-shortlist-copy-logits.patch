@@ -4,7 +4,6 @@ Date: Sun, 13 Dec 2026 02:49:18 -0600
 Subject: [PATCH] qwen4exp : copy the MTP shortlist logits into the compute
  buffer
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
  src/models/qwen4exp.cpp | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)
