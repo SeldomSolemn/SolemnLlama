@@ -4,6 +4,12 @@ Patches and build recipe for a tuned `llama-server` (Vulkan) that runs a Qwen4-3
 head on one 16 GB AMD card. Everything here applies on top of upstream [llama.cpp](https://github.com/ggml-org/llama.cpp)
 at the commit named in `BASE`.
 
+## Mission
+
+Open, accessible, privacy-focused AI for everyone, on AMD hardware people can afford. See
+[ROADMAP.md](ROADMAP.md) for the mission, the accessibility ladder, what works today, and what is
+planned, including issues [#2](https://github.com/SeldomSolemn/SolemnLlama/issues/2), [#3](https://github.com/SeldomSolemn/SolemnLlama/issues/3) and [#4](https://github.com/SeldomSolemn/SolemnLlama/issues/4).
+
 ## What it does
 
 Measured on a Ryzen 7 5800X with one Radeon RX 9070 XT 16 GB (Mesa RADV), decode speed in tokens per second,
