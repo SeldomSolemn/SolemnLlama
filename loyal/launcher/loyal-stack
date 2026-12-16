@@ -13,7 +13,7 @@
 set -euo pipefail
 PORT=${LOYAL_PORT:-8081}
 CTX=${LOYAL_CTX:-131072}
-BIN=${LOYAL_BIN:-$HOME/.local/opt/loyal-llama-mmvq/bin}
+BIN="$HOME/.local/opt/loyal-llama-mmvq2/bin"   # llama.cpp + patches 0001 and 0002
 MODEL=${LOYAL_MODEL:-$HOME/models/loyal-6gb-tq2-mtpgraft.gguf}
 LOGDIR=${LOYAL_LOGDIR:-$HOME/.local/state/loyal-stack}; mkdir -p "$LOGDIR"
 LOG="$LOGDIR/server.log"

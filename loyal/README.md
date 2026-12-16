@@ -42,6 +42,7 @@ This is one model on one card. Nothing here was tested on other hardware.
 | File | What it is |
 |---|---|
 | `patches/0001-vulkan-tq2-0-integer-dot-mmvq.patch` | The kernel: three edits in the Vulkan backend. |
+| `patches/0002-vulkan-tq2-0-dedicated-matvec-kernel.patch` | A dedicated TQ2_0 mat-vec shader on top of 0001: each weight byte read once; 3-token verify step 28.6 -> 24.2 ms. |
 | `repack.sh`, `types.txt` | The TQ1_0 to TQ2_0 repack and the per-tensor type list it uses. |
 | `make-mtp.md` | How the MTP block is exported from shard 18 of the base Qwen3.8-27B. |
 | `graft.py` | Adds the MTP block to a copy of Loyal's GGUF. |
@@ -61,6 +62,7 @@ The kernel patch applies on top of both.
     git checkout 1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c
     git apply /path/to/loyal-6gb/runtime/llama-cpp-explicit-post.patch
     git apply /path/to/SolemnLlama/loyal/patches/0001-vulkan-tq2-0-integer-dot-mmvq.patch
+    git apply /path/to/SolemnLlama/loyal/patches/0002-vulkan-tq2-0-dedicated-matvec-kernel.patch
     cmake -B build -G Ninja -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF
     cmake --build build -j "$(nproc)" --target llama-server llama-bench llama-quantize llama-perplexity test-backend-ops
 

@@ -1,0 +1,273 @@
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:10:00 -0600
+Subject: [PATCH] vulkan : dedicated TQ2_0 x q8_1 mat-vec kernel
+
+Applies on top of 0001. Replaces the generic MMVQ loop for TQ2_0 with
+mul_mat_vecq_tq2.comp: each thread reads a contiguous 16-byte (one column) or
+8-byte (2..8 columns) run of a block's qs with 32-bit loads (two-byte aligned
+blocks are handled with a funnel shift) and uses all four 2-bit planes of it,
+so each weight byte is loaded once instead of four times as 16-bit loads.
+The ds.y sums of the q8_1 blocks are subtracted once per block share.
+
+Workgroup: one subgroup, 8 rows. Threads per 256-element block: 4 for one
+column, 8 for 2..8 columns. Optional tuning variables (GGML_VK_TQ2_LK_MIN,
+GGML_VK_TQ2_ROWS_L, GGML_VK_TQ2_TPB_L, GGML_VK_TQ2_LSG, GGML_VK_TQ2_LARGE,
+GGML_VK_Q3K_ROWS) are off by default.
+
+RX 9070 XT, Loyal 6GB (TQ2_0): 3-token step 28.57 -> 24.23 ms, 1-token step
+20.15 -> 19.6 ms; perplexity with -ub 1 unchanged (6.9569).
+test-backend-ops gains TQ2_0 eval cases (1..8 columns, odd row counts) and
+perf cases for the Qwen3.8-27B shapes.
+License: MIT, as llama.cpp.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2016,6 +2016,11 @@ static void ggml_vk_conv_halo_cm1_tile(uint32_t bs_k, uint32_t nt, uint32_t fn,
+     }
+ }
+ 
++static uint32_t ggml_vk_tq2_env(const char * name, uint32_t def) {
++    const char * v = getenv(name);
++    return v ? (uint32_t) std::stoul(v) : def;
++}
++
+ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     VK_LOG_DEBUG("ggml_vk_load_shaders(" << device->name << ")");
+ 
+@@ -3517,7 +3522,32 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     // Four rows can be slower for these quants on the AMD proprietary driver.
+                     const bool use_default_rows = rdna4_amd_prop &&
+                         (shader.type == GGML_TYPE_Q3_K || shader.type == GGML_TYPE_Q5_K || shader.type == GGML_TYPE_IQ4_XS);
+-                    const uint32_t rows = use_four_rows && !use_default_rows ? 4u : shader.default_rows;
++                    uint32_t rows = use_four_rows && !use_default_rows ? 4u : shader.default_rows;
++
++                    if (shader.type == GGML_TYPE_TQ2_0) {
++                        // dedicated TQ2_0 kernel (mul_mat_vecq_tq2.comp): rows per workgroup and threads per block.
++                        // The LARGE slot is used for long-K single-column products (see ggml_vk_get_dequantize_mul_mat_vec).
++                        uint32_t tpb;
++                        uint32_t wg = wg_size_subgroup_int;
++                        if (w == DMMV_WG_SIZE_LARGE) {
++                            rows = i == 0 ? ggml_vk_tq2_env("GGML_VK_TQ2_ROWS_L", 2) : ggml_vk_tq2_env("GGML_VK_TQ2_ROWS_MC", 8);
++                            tpb  = i == 0 ? ggml_vk_tq2_env("GGML_VK_TQ2_TPB_L", 8) : ggml_vk_tq2_env("GGML_VK_TQ2_TPB_MC", 8);
++                            if (ggml_vk_tq2_env("GGML_VK_TQ2_LSG", 0)) {
++                                wg = subgroup_size_int;
++                            }
++                        } else {
++                            rows = i == 0 ? 8u : 8u;
++                            tpb  = i == 0 ? 4u : 8u; // 1 column: 4 threads x 16 bytes per block (same rounding as the generic MMVQ); 2..8 columns: 8 threads x 8 bytes
++                        }
++                        ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][shader.type][i],
++                                                shader.name, shader.spv_size, shader.spv_data, "main", mul_mat_vec_num_bindings,
++                                                sizeof(vk_mat_vec_push_constants), {rows, 1, 1}, {wg, rows, i+1, tpb},
++                                                1, true, use_subgroups, subgroup_size_int);
++                        continue;
++                    }
++                    if (shader.type == GGML_TYPE_Q3_K && i == 0) {
++                        rows = ggml_vk_tq2_env("GGML_VK_Q3K_ROWS", rows);
++                    }
+ 
+                     ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][shader.type][i],
+                                             shader.name, shader.spv_size, shader.spv_data, "main", mul_mat_vec_num_bindings,
+@@ -6477,6 +6507,11 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+         if (ctx->device->vendor_id == VK_VENDOR_ID_INTEL) {
+             dmmv_wg = DMMV_WG_SIZE_SUBGROUP;
+         }
++        if (a_type == GGML_TYPE_TQ2_0) {
++            static const uint32_t tq2_large = ggml_vk_tq2_env("GGML_VK_TQ2_LARGE", 0);
++            static const uint32_t tq2_lk_min = ggml_vk_tq2_env("GGML_VK_TQ2_LK_MIN", 0xFFFFFFFFu);
++            dmmv_wg = (tq2_large || (num_cols == 1 && k >= tq2_lk_min)) ? DMMV_WG_SIZE_LARGE : DMMV_WG_SIZE_SUBGROUP;
++        }
+         return ctx->device->pipeline_dequant_mul_mat_vec_q8_1_f32[dmmv_wg][a_type][num_cols-1];
+     }
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_tq2.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_tq2.comp
+new file mode 100644
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_tq2.comp
+@@ -0,0 +1,124 @@
++#version 450
++
++// TQ2_0 x q8_1 matrix-vector product, integer dot.
++// Each thread loads a contiguous run of qs bytes (16 or 8) of one 256-element block once and
++// uses all four 2-bit planes of it, so every weight byte is read by exactly one thread and
++// one 32-bit load instead of four 16-bit loads per plane.
++//
++// TQ2_0 layout: 66-byte blocks {qs[64], f16 d}; byte jb of half h holds the codes of elements
++// h*128 + s*32 + jb in bits 2s..2s+1 (s = 0..3). w = (q - 1) * d.
++
++#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
++#extension GL_EXT_integer_dot_product : require
++
++#define MMQ
++#define B_TYPE block_q8_1_x4
++
++#include "mul_mat_vec_base.glsl"
++
++layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
++
++// threads per 256-element block: 4 (16 bytes each) or 8 (8 bytes each)
++layout (constant_id = 3) const uint TPB = 4;
++
++layout (binding = 0) readonly buffer A_U32 {uint data_a_u32[];};
++
++#define TQ2_BLOCK_BYTES 66u
++
++void compute_outputs(const uint first_row, const uint num_rows) {
++    const uint tid = gl_LocalInvocationID.x;
++    const uint WPT = 16u / TPB;           // 32-bit words of qs per thread
++    const float BFRAC = float(WPT * 4u) / 32.0; // share of each q8_1 block covered by one thread
++
++    uint a_offset, b_offset, d_offset;
++    get_offsets(a_offset, b_offset, d_offset);   // a_offset in A blocks, b_offset in elements
++
++    const uint nblk = p.ncols / QUANT_K;
++
++    FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
++    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++        [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
++            temp[j][n] = FLOAT_TYPE(0.0f);
++        }
++    }
++
++    const uint total = nblk * TPB;
++    for (uint u = tid; u < total; u += BLOCK_SIZE) {
++        const uint blk = u / TPB;
++        const uint byte0 = (u % TPB) * (WPT * 4u);   // 0..63
++        const uint h  = byte0 / 32u;
++        const uint jw = (byte0 % 32u) / 4u;          // first int32 word inside the q8_1 block
++
++        uint  aw[NUM_ROWS][4];
++        float ad[NUM_ROWS];
++        [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
++            if (n < num_rows) {
++                const uint ablk = a_offset + (first_row + n) * nblk + blk;
++                const uint boff = ablk * TQ2_BLOCK_BYTES + byte0;
++                const uint w0 = boff >> 2;
++                const bool odd = (boff & 2u) != 0;
++                uint raw[5];
++                [[unroll]] for (uint i = 0; i < 4; ++i) {
++                    raw[i] = (i < WPT) ? data_a_u32[w0 + i] : 0u;
++                }
++                raw[4] = 0u;
++                if (odd) {
++                    raw[WPT] = data_a_u32[w0 + WPT];
++                }
++                [[unroll]] for (uint i = 0; i < 4; ++i) {
++                    aw[n][i] = odd ? ((raw[i] >> 16) | (raw[i + 1] << 16)) : raw[i];
++                }
++                ad[n] = float(data_a[ablk].d);
++            } else {
++                [[unroll]] for (uint i = 0; i < 4; ++i) { aw[n][i] = 0u; }
++                ad[n] = 0.0;
++            }
++        }
++
++        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++            const uint qb0 = (j * p.batch_stride_b + b_offset + blk * QUANT_K + h * 128u) / QUANT_K_Q8_1;
++            float part[NUM_ROWS];
++            [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) { part[n] = 0.0; }
++            float bsum = 0.0;
++            [[unroll]] for (uint s = 0; s < 4; ++s) {
++                const uint qb = qb0 + s;
++                const uint outer = qb / 4u;
++                const uint inner = qb % 4u;
++                const vec2 dsb = vec2(data_b[outer].ds[inner]);
++                bsum += dsb.y;
++                int bq[4];
++                [[unroll]] for (uint i = 0; i < 4; ++i) {
++                    bq[i] = (i < WPT) ? data_b[outer].qs[inner * 8u + jw + i] : 0;
++                }
++                [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
++                    int acc = 0;
++                    [[unroll]] for (uint i = 0; i < 4; ++i) {
++                        if (i < WPT) {
++                            acc += dotPacked4x8EXT(int((aw[n][i] >> (2u * s)) & 0x03030303u), bq[i]);
++                        }
++                    }
++                    part[n] += dsb.x * float(acc);
++                }
++            }
++            [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
++                temp[j][n] += FLOAT_TYPE(ad[n] * (part[n] - bsum * BFRAC));
++            }
++        }
++    }
++
++    reduce_result(temp, d_offset, first_row, num_rows, tid);
++}
++
++void main() {
++    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
++
++    if (first_row + NUM_ROWS <= p.stride_d) {
++        compute_outputs(first_row, NUM_ROWS);
++    } else {
++        if (first_row >= p.stride_d) {
++            return;
++        }
++        compute_outputs(first_row, p.stride_d - first_row);
++    }
++}
++
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -841,9 +841,9 @@ void process_shaders() {
+         // mul mat vec with integer dot product
+ #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+         if (is_legacy_quant(tname) || tname == "mxfp4" || is_k_quant(tname) || tname == "iq1_s" || tname == "iq1_m" || tname == "iq4_xs" || tname == "tq2_0") {
+-            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}}));
+-            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}}));
+-            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup_no_shmem", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
++            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32", (tname == "tq2_0" ? "mul_mat_vecq_tq2.comp" : "mul_mat_vecq.comp"), merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}}));
++            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup", (tname == "tq2_0" ? "mul_mat_vecq_tq2.comp" : "mul_mat_vecq.comp"), merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}}));
++            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup_no_shmem", (tname == "tq2_0" ? "mul_mat_vecq_tq2.comp" : "mul_mat_vecq.comp"), merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
+ 
+             string_to_spv("mul_mat_vec_id_" + tname + "_q8_1_f32", "mul_mat_vecq.comp", merge_maps(base_dict, {{"MUL_MAT_ID", "1"}, {data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}}));
+             string_to_spv("mul_mat_vec_id_" + tname + "_q8_1_f32_subgroup", "mul_mat_vecq.comp", merge_maps(base_dict, {{"MUL_MAT_ID", "1"}, {data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}}));
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -1614,6 +1614,9 @@ struct test_case {
+             }
+ 
+             double err = ud->tc->err(f1.data(), f2.data(), f1.size());
++            if (getenv("TBO_PRINT_ERR")) {
++                printf("[NMSE %.9g] ", err);
++            }
+             if (err > ud->tc->max_err(ud->backend1)) {
+                 printf("[%s] ERR = %.9f > %.9f ", ggml_op_desc(t1), err, ud->tc->max_err(ud->backend1));
+                 //for (int i = 0; i < (int) f1.size(); i++) {
+@@ -12059,6 +12062,17 @@ static const ggml_type other_types[] = {
+ // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
+ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     std::vector<std::unique_ptr<test_case>> test_cases;
++
++    // Loyal TQ2_0 kernel checks: odd row counts, both block parities, 1..8 columns, batched
++    for (int n = 1; n <= 8; ++n) {
++        for (int m : {1, 3, 67, 130}) {
++            for (int k : {256, 512, 1280, 5120}) {
++                test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
++            }
++        }
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, 1024, n, 5120, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, 64, n, 768, {2, 3}, {1, 1}));
++    }
+     std::default_random_engine rng(0);
+ 
+     // unary ops
+@@ -15634,6 +15648,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     std::vector<std::unique_ptr<test_case>> test_cases;
+ 
++    // Loyal TQ2_0 shapes (Qwen3.8-27B hybrid)
++    for (int n : {1, 3, 4, 8}) {
++        for (auto mk : std::vector<std::pair<int,int>>{{17408,5120},{5120,17408},{10240,5120},{6144,5120},{5120,6144},{12288,5120},{1024,5120}}) {
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, mk.first, n, mk.second, {n == 1 ? 4 : 1, 1}, {1, 1}));
++        }
++    }
++
+     test_cases.emplace_back(new test_timestep_embedding());
+     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
+     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 1, 10000));
