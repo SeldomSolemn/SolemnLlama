@@ -1,7 +1,7 @@
 MIT License
 
 Copyright (c) 2023-2026 The ggml authors (llama.cpp, and the pull requests copied in patches/0001-0003)
-Copyright (c) 2026 SeldomSolemn (patches/0004-0005, the scripts, the launcher, the shortlists and the notes)
+Copyright (c) 2026 SeldomSolemn (patches/0004-0005, loyal/, the scripts, the launcher, the shortlists and the notes)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

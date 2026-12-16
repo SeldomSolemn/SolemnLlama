@@ -42,6 +42,13 @@ This is one model on one card. Nothing here was tested on other hardware.
 The three PR patches are squashed copies of other people's open pull requests (authors and head commits are in
 each file's header), kept here so the build does not depend on those branches staying as they were. MIT, as llama.cpp.
 
+## Loyal 6GB
+
+[`loyal/`](loyal/README.md) has the speed work on Loyal 6GB, a 27B ternary model, on the same card: a lossless
+TQ1_0 to TQ2_0 repack, an integer-dot Vulkan matrix-vector kernel for TQ2_0, and the base model's MTP head grafted
+back in for speculative decoding. Decode on app-shaped requests went from about 39 tok/s to about 76-78 tok/s on
+chat and 87-97 tok/s on coding.
+
 ## Build
 
     git clone https://github.com/ggml-org/llama.cpp ~/src/llama.cpp     # once

@@ -1,0 +1,109 @@
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 08:21:00 -0600
+Subject: [PATCH] vulkan : integer-dot matrix-vector kernel (MMVQ) for TQ2_0
+
+Adds TQ2_0 to the Vulkan backend's integer-dot mat-vec path: the activations are
+quantized to q8_1 and the dot products use dotPacked4x8EXT. Before this, TQ2_0
+matrix-vector products went through the float dequantizing kernel.
+
+TQ2_0 stores ternary weights as 2-bit codes q in {0, 1, 2}, w = (q - 1) * d, with
+one f16 scale d per 256-element block, in the same qs layout as q2_K. The new
+repack4() gathers 16 codes into four packed bytes, and mmvq_dot_product()
+computes d * (sum(q * b) - sum(b)) with integer dots; sum(b) over the 16
+elements is taken from the q8_1 block sums (ds.y / 2).
+
+Three edits:
+- vulkan-shaders-gen.cpp: generate the TQ2_0 x q8_1 mat-vec shaders and declare
+  their arrays.
+- ggml-vulkan.cpp: register the TQ2_0 integer-dot pipelines and allow TQ2_0 in
+  the q8_1 pipeline lookup.
+- mul_mat_vecq_funcs.glsl: the TQ2_0 dot product.
+
+Base: upstream llama.cpp 1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c plus LoyalAI's
+runtime/llama-cpp-explicit-post.patch (see ../README.md). Made by diffing the
+modified source tree against that base.
+License: MIT, as llama.cpp.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index d82c5ae..6fdbed1 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3500,6 +3500,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     {GGML_TYPE_Q5_1,   "mul_mat_vec_q5_1_q8_1_f32",   arr_dmmv_q5_1_q8_1_f32_len[reduc],   arr_dmmv_q5_1_q8_1_f32_data[reduc],   rm_stdq_int},
+                     {GGML_TYPE_Q8_0,   "mul_mat_vec_q8_0_q8_1_f32",   arr_dmmv_q8_0_q8_1_f32_len[reduc],   arr_dmmv_q8_0_q8_1_f32_data[reduc],   rm_stdq_int},
+                     {GGML_TYPE_MXFP4,  "mul_mat_vec_mxfp4_q8_1_f32",  arr_dmmv_mxfp4_q8_1_f32_len[reduc],  arr_dmmv_mxfp4_q8_1_f32_data[reduc],  2*rm_stdq_int},
++                    {GGML_TYPE_TQ2_0,  "mul_mat_vec_tq2_0_q8_1_f32",  arr_dmmv_tq2_0_q8_1_f32_len[reduc],  arr_dmmv_tq2_0_q8_1_f32_data[reduc],  2*rm_kq_int},
+                     {GGML_TYPE_Q2_K,   "mul_mat_vec_q2_k_q8_1_f32",   arr_dmmv_q2_k_q8_1_f32_len[reduc],   arr_dmmv_q2_k_q8_1_f32_data[reduc],   2*rm_kq_int},
+                     {GGML_TYPE_Q3_K,   "mul_mat_vec_q3_k_q8_1_f32",   arr_dmmv_q3_k_q8_1_f32_len[reduc],   arr_dmmv_q3_k_q8_1_f32_data[reduc],   rm_kq_int},
+                     {GGML_TYPE_Q4_K,   "mul_mat_vec_q4_k_q8_1_f32",   arr_dmmv_q4_k_q8_1_f32_len[reduc],   arr_dmmv_q4_k_q8_1_f32_data[reduc],   rm_kq_int},
+@@ -6413,6 +6414,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+             case GGML_TYPE_IQ1_S:
+             case GGML_TYPE_IQ1_M:
+             case GGML_TYPE_IQ4_XS:
++            case GGML_TYPE_TQ2_0:
+                 break;
+             default:
+                 return nullptr;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+index 03c348b..4675ac7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+@@ -584,3 +584,36 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+     return sum;
+ }
+ #endif
++
++#if defined(DATA_A_TQ2_0)
++FLOAT_TYPE get_dm(uint ib) {
++    return FLOAT_TYPE(data_a[ib / 8].d);
++}
++
++uint tq2_word(uint ib_k, uint w) {
++    return pack32(u16vec2(data_a_packed16[ib_k].qs[2u * w], data_a_packed16[ib_k].qs[2u * w + 1u]));
++}
++
++i32vec4 repack4(uint ib, uint iqs) {
++    const uint ib_k = ib / 8;
++    const uint iqs_k = (ib % 8) * 8 + iqs;
++
++    const uint qs_idx = (iqs_k / 32) * 8 + (iqs_k % 8);
++    const uint qs_shift = ((iqs_k % 32) / 8) * 2;
++
++    return i32vec4((tq2_word(ib_k, qs_idx    ) >> qs_shift) & 0x03030303,
++                   (tq2_word(ib_k, qs_idx + 1) >> qs_shift) & 0x03030303,
++                   (tq2_word(ib_k, qs_idx + 2) >> qs_shift) & 0x03030303,
++                   (tq2_word(ib_k, qs_idx + 3) >> qs_shift) & 0x03030303);
++}
++
++// 16 quants per call: sum_e (q_e - 1) * d * b_e = d * (db * sum q*bq - sum b); sum b over 16 = ds.y / 2
++FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
++    const i32vec4 qs_a = repack4(ib_a, iqs * 4);
++    int32_t q_sum = dotPacked4x8EXT(qs_a.x, cache_b_qs[0]);
++    q_sum += dotPacked4x8EXT(qs_a.y, cache_b_qs[1]);
++    q_sum += dotPacked4x8EXT(qs_a.z, cache_b_qs[2]);
++    q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
++    return FLOAT_TYPE(float(get_dm(ib_a)) * (float(q_sum) * cache_b_ds.x - cache_b_ds.y * 0.5));
++}
++#endif
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 8e15600..178de6a 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -840,7 +840,7 @@ void process_shaders() {
+ 
+         // mul mat vec with integer dot product
+ #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+-        if (is_legacy_quant(tname) || tname == "mxfp4" || is_k_quant(tname) || tname == "iq1_s" || tname == "iq1_m" || tname == "iq4_xs") {
++        if (is_legacy_quant(tname) || tname == "mxfp4" || is_k_quant(tname) || tname == "iq1_s" || tname == "iq1_m" || tname == "iq4_xs" || tname == "tq2_0") {
+             string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}}));
+             string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}}));
+             string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup_no_shmem", "mul_mat_vecq.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
+@@ -1362,7 +1362,7 @@ void write_output_files() {
+ 
+     for (const std::string& btype : btypes) {
+     for (const auto& tname : type_names) {
+-        if (btype == "q8_1" && !is_legacy_quant(tname) && tname != "mxfp4" && !is_k_quant(tname) && tname != "iq1_s" && tname != "iq1_m" && tname != "iq4_xs") {
++        if (btype == "q8_1" && !is_legacy_quant(tname) && tname != "mxfp4" && !is_k_quant(tname) && tname != "iq1_s" && tname != "iq1_m" && tname != "iq4_xs" && tname != "tq2_0") {
+             continue;
+         }
+         hdr << "extern const void * arr_dmmv_"   << tname << "_" << btype << "_f32_data[3];\n";

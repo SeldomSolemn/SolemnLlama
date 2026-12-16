@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# loyal-stack: serve Loyal 6GB (TQ2_0 repack with the grafted MTP head) on 127.0.0.1, with speculative
+# decoding from the grafted MTP head (draft-mtp, 2 draft tokens).
+#
+# Copy of the launcher used on the machine this was measured on, with the paths and port made settable.
+# Start:  loyal-stack          Stop:  loyal-stack --stop
+#
+#   LOYAL_BIN    directory with the patched llama-server   (default ~/.local/opt/loyal-llama-mmvq/bin)
+#   LOYAL_MODEL  the grafted TQ2_0 GGUF                    (default ~/models/loyal-6gb-tq2-mtpgraft.gguf)
+#   LOYAL_PORT   port on 127.0.0.1                         (default 8081)
+#   LOYAL_CTX    context size                              (default 131072)
+#   LOYAL_LOGDIR directory for server.log                  (default ~/.local/state/loyal-stack)
+set -euo pipefail
+PORT=${LOYAL_PORT:-8081}
+CTX=${LOYAL_CTX:-131072}
+BIN=${LOYAL_BIN:-$HOME/.local/opt/loyal-llama-mmvq/bin}
+MODEL=${LOYAL_MODEL:-$HOME/models/loyal-6gb-tq2-mtpgraft.gguf}
+LOGDIR=${LOYAL_LOGDIR:-$HOME/.local/state/loyal-stack}; mkdir -p "$LOGDIR"
+LOG="$LOGDIR/server.log"
+UNIT=loyal-stack
+
+loyal_pids() {
+  local p
+  for p in $(pgrep -x llama-server || true); do
+    [[ "$(readlink -f "/proc/$p/exe" 2>/dev/null)" = "$BIN/llama-server" ]] && echo "$p"
+  done
+  return 0
+}
+port_busy() { ss -ltn 2>/dev/null | grep -q "127.0.0.1:$PORT "; }
+
+stop_loyal() {
+  systemctl --user stop "$UNIT.service" 2>/dev/null || true
+  local pids; pids=$(loyal_pids)
+  if [ -n "$pids" ]; then
+    kill $pids
+    for i in $(seq 1 30); do [ -z "$(loyal_pids)" ] && break; sleep 1; done
+    [ -n "$(loyal_pids)" ] && kill -9 $(loyal_pids) || true
+  fi
+  systemctl --user reset-failed "$UNIT.service" 2>/dev/null || true
+}
+
+case "${1:-}" in
+  --stop)
+    if [ -n "$(loyal_pids)" ] || systemctl --user is-active --quiet "$UNIT.service"; then stop_loyal; echo "Loyal stopped"; else echo "Loyal is not running"; fi
+    exit 0 ;;
+  "") ;;
+  *) echo "usage: loyal-stack [--stop]"; exit 2 ;;
+esac
+
+[ -x "$BIN/llama-server" ] || { echo "no llama-server in $BIN (set LOYAL_BIN)"; exit 1; }
+[ -f "$MODEL" ] || { echo "model not found: $MODEL (set LOYAL_MODEL)"; exit 1; }
+if [ -n "$(loyal_pids)" ]; then echo "Loyal is already running on port $PORT"; exit 0; fi
+if port_busy; then
+  echo "port $PORT is already in use by another server (set LOYAL_PORT)"
+  exit 1
+fi
+
+[ -f "$LOG" ] && mv -f "$LOG" "$LOG.$(date +%Y%m%d-%H%M%S)"
+systemctl --user reset-failed "$UNIT.service" 2>/dev/null || true
+systemd-run --user --quiet --collect --unit="$UNIT" \
+  -p "StandardOutput=append:$LOG" -p "StandardError=append:$LOG" \
+  --setenv=LD_LIBRARY_PATH="$BIN" \
+  "$BIN/llama-server" \
+  -m "$MODEL" \
+  -dev Vulkan0 -ngl 99 -fa on \
+  -ctk q8_0 -ctv q8_0 \
+  -c "$CTX" -np 1 \
+  --jinja --reasoning-format deepseek \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 1.5 \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --host 127.0.0.1 --port "$PORT"
+
+echo -n "waiting for Loyal"
+for i in $(seq 1 150); do
+  if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then echo " ready"; echo "Loyal 6GB is up on 127.0.0.1:$PORT  log: $LOG"; exit 0; fi
+  if [ -z "$(loyal_pids)" ] && ! systemctl --user is-active --quiet "$UNIT.service"; then echo " died - last log lines:"; tail -n 20 "$LOG"; exit 1; fi
+  echo -n "."; sleep 2
+done
+echo " TIMEOUT - see $LOG"; exit 1
