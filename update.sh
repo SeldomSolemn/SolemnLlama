@@ -185,8 +185,8 @@ do_update() {
 
   echo "[4/5] start, tool call and speed check: installed build, then new build (a few minutes)"
   local j_old j_new s_old s_new
-  j_old=$(run_gate "$OUT/bin" "$OUT/ids-32k.bin" "$STATE/update-gate-installed.log")
-  j_new=$(run_gate "$new" "$HERE/shortlist/ids-32k.bin" "$STATE/update-gate-new.log")
+  j_old=$(run_gate "$OUT/bin" "$OUT/ids-general-50k.bin" "$STATE/update-gate-installed.log")
+  j_new=$(run_gate "$new" "$HERE/shortlist/ids-general-50k.bin" "$STATE/update-gate-new.log")
   s_old=$(field "$j_old" speed); s_new=$(field "$j_new" speed)
   echo "      installed: ${s_old:-?} tok/s, prompt $(field "$j_old" prefill)/s, answer $(field "$j_old" sanity), tool call $(field "$j_old" tool)"
   echo "      new:       ${s_new:-?} tok/s, prompt $(field "$j_new" prefill)/s, answer $(field "$j_new" sanity), tool call $(field "$j_new" tool)"
@@ -203,7 +203,7 @@ do_update() {
   rm -rf "$OUT.prev"; cp -a "$OUT" "$OUT.prev"
   rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
   cp -a "$new/llama-server" "$new/llama-perplexity" "$new"/*.so* "$OUT/bin/"
-  cp -a "$HERE/shortlist/ids-32k.bin" "$HERE/shortlist/coverage.txt" "$OUT/"
+  cp -a "$HERE/shortlist/ids-general-50k.bin" "$HERE/shortlist/coverage.txt" "$OUT/"
   { git -C "$stage" log --oneline -1; echo "base $head"; echo "patches $(names "${P_OK[@]}")"; echo "installed $(date +%F)"; } > "$OUT/SOURCE.txt"
   printf 'ppl=%s\nfirst=%s\n' "$ppl_new" "$ppl_first" > "$OUT/gate-baseline"
   # the staging tree becomes the source tree (its build directory is tied to the old path, so it goes)

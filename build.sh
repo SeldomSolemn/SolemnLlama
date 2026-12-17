@@ -13,6 +13,6 @@ cmake -S "$SRC" -B "$SRC/build" -G Ninja -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DCMA
 cmake --build "$SRC/build" -j "$(nproc)" --target llama-server llama-perplexity
 mkdir -p "$OUT/bin"
 cp -a "$SRC/build/bin/llama-server" "$SRC"/build/bin/*.so* "$OUT/bin/"
-cp -a "$HERE/shortlist/ids-32k.bin" "$HERE/shortlist/coverage.txt" "$OUT/"
+cp -a "$HERE/shortlist/ids-general-50k.bin" "$HERE/shortlist/coverage.txt" "$OUT/"
 git -C "$SRC" log --oneline -1 > "$OUT/SOURCE.txt"; echo "base $(cat "$HERE/BASE")" >> "$OUT/SOURCE.txt"
 echo "installed to $OUT (run with LD_LIBRARY_PATH=$OUT/bin)"

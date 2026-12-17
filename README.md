@@ -35,7 +35,7 @@ This is one model on one card. Nothing here was tested on other hardware.
 | `patches/0002-pr34454-…` | Upstream PR #34454: async uploads written directly into host-visible buffers. |
 | `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
 | `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
-| `shortlist/ids-32k.bin` | The shortlist: 33,367 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin` and `ids-64k.bin` are the other two sizes that were tried. |
+| `shortlist/ids-general-50k.bin` | The shortlist: 50,497 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin`, `ids-32k.bin` and `ids-64k.bin` are earlier lists that miss many everyday English words. |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
 | `gate/` | The checks `update.sh` runs: a fixed text for perplexity and `gate.py` (start, answer, tool call, speed). |
 | `systemd/` | User timer that runs `update.sh check` weekly. |
@@ -63,7 +63,7 @@ chat and 87-97 tok/s on coding.
 
 ## Run
 
-    LD_LIBRARY_PATH=~/.local/opt/qwen-llama/bin LLAMA_MTP_SHORTLIST=~/.local/opt/qwen-llama/ids-32k.bin \
+    LD_LIBRARY_PATH=~/.local/opt/qwen-llama/bin LLAMA_MTP_SHORTLIST=~/.local/opt/qwen-llama/ids-general-50k.bin \
     ~/.local/opt/qwen-llama/bin/llama-server -m <model.gguf> -dev Vulkan0 -ngl 99 --n-cpu-moe 0 \
       -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 -c <ctx> -np 1 -b 512 -ub 256 \
       --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic \
@@ -109,8 +109,8 @@ upstream is not picked up automatically.
 
 ## Known limits
 
-- The shortlist was built from English prose and code. For text mostly outside it, drafting is slower than no
-  drafting (measured: Chinese ~40%, Russian ~30%).
+- The shortlist covers English and code. For text mostly outside it, drafting is slower than no
+  drafting (measured with `ids-32k.bin`: Chinese ~40%, Russian ~30%).
 - The shared shortlist logits buffer is only safe with one slot (`-np 1`).
 
 ## Tried and left out

@@ -28,7 +28,7 @@ LOG="$LOGDIR/llama.log"; [ "$LLAMA_PORT" != 8081 ] && LOG="$LOGDIR/llama-$LLAMA_
 #     -b 512 -ub 256 (slower prompt processing, same decode). Context sizes are unchanged.
 #   - drafts are verified by the main model as before; the draft side got cheaper and better accepted:
 #     rejection-sampled drafts, an n-gram drafter for copied text, and a draft head that proposes from a
-#     32k-token shortlist (LLAMA_MTP_SHORTLIST; built from English prose and code, so drafting does not help
+#     50k-token shortlist (LLAMA_MTP_SHORTLIST; built from English and code, so drafting does not help
 #     other languages and costs some speed there).
 #   - all experts on the GPU has a cliff: a server that STARTS with too little free VRAM runs at about a third
 #     of the speed from the first request and never recovers (apps that take VRAM later only cost 3-20%).
@@ -57,9 +57,9 @@ SPEC=(--spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic --spec
 REQ512=0; REQ256=0; ROOM=0
 case "${1:-}" in
   "")         ;;
-  --short)    MODE=short;    CTX=32768;  OC_CTX=32000;  OC_OUT=8192;  REQ512=14555; REQ256=14404; ROOM=150 ;;
-  --everyday) MODE=everyday; CTX=73728;  OC_CTX=73000;  OC_OUT=16384; REQ512=14952; REQ256=14741; ROOM=450 ;;
-  --full)     MODE=full;     CTX=131072; OC_CTX=131072; OC_OUT=32768; REQ512=0;     REQ256=15258; ROOM=0   ;;
+  --short)    MODE=short;    CTX=32768;  OC_CTX=32000;  OC_OUT=8192;  REQ512=14582; REQ256=14431; ROOM=150 ;;
+  --everyday) MODE=everyday; CTX=73728;  OC_CTX=73000;  OC_OUT=16384; REQ512=14979; REQ256=14768; ROOM=450 ;;
+  --full)     MODE=full;     CTX=131072; OC_CTX=131072; OC_OUT=32768; REQ512=0;     REQ256=15285; ROOM=0   ;;
   # desk: always the small prompt batch. No draft head. 14730 = the 14596 MiB it took at 145408 context plus the
   # ~130 it grew with the context full (measured 2026-12-14); with less free, expert layers go to RAM as elsewhere.
   --desk)     MODE=desk;     CTX=145408; OC_CTX=144000; OC_OUT=32768; REQ512=0;     REQ256=14730; ROOM=0
@@ -200,8 +200,8 @@ elif [ "$MODE" = default ]; then
   server_pid=$!
   echo "  pid $server_pid  log: $LOG"
 else
-  if [ ! -x "$TUNED/bin/llama-server" ] || [ ! -r "$TUNED/ids-32k.bin" ]; then
-    echo "the tuned llama-server is missing from $TUNED (bin/llama-server, ids-32k.bin)."
+  if [ ! -x "$TUNED/bin/llama-server" ] || [ ! -r "$TUNED/ids-general-50k.bin" ]; then
+    echo "the tuned llama-server is missing from $TUNED (bin/llama-server, ids-general-50k.bin)."
     echo "Rebuild it with $TUNED/rebuild.sh, or use the previous launcher: ~/.local/bin/qwen-stack.bak-20261213-modes-v4-pre-tuned"
     exit 1
   fi
@@ -232,7 +232,7 @@ else
 
   while :; do
     echo "starting llama-server (mode: $MODE, ctx $CTX, $NCMOE CPU expert layers)..."
-    nohup env LD_LIBRARY_PATH="$TUNED/bin" LLAMA_MTP_SHORTLIST="$TUNED/ids-32k.bin" \
+    nohup env LD_LIBRARY_PATH="$TUNED/bin" LLAMA_MTP_SHORTLIST="$TUNED/ids-general-50k.bin" \
       "${WRAP[@]}" "$TUNED/bin/llama-server" \
       -m "$MODEL" \
       "${PIN[@]}" \
