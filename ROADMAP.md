@@ -53,7 +53,8 @@ RADV, llama.cpp Vulkan backend. Nothing here has been tested on other hardware y
 - **Loyal 6GB speed work** (`loyal/`): a lossless TQ1_0 to TQ2_0 repack, an integer-dot Vulkan
   matrix-vector kernel for TQ2_0, and the base model's MTP head grafted back in. Decode on
   app-shaped requests went from about 39 to about 76-78 tokens per second on chat and 87-97 on
-  coding.
+  coding. A later speed build (Hadamard sign fusion, a draft-head token shortlist with a 65k list,
+  and larger Vulkan submissions) is about 6.7% faster again.
 - **Launcher** that starts the server in one of four modes, picking settings from free VRAM.
 - **Gated updates** (`update.sh`): moves to newer upstream only if perplexity and a functional and
   speed check pass, with rollback.

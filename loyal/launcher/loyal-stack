@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
 # loyal-stack: serve Loyal 6GB (TQ2_0 repack with the grafted MTP head) on 127.0.0.1, with speculative
-# decoding from the grafted MTP head (draft-mtp, 2 draft tokens).
+# decoding from the grafted MTP head (draft-mtp, 2 draft tokens, probabilistic draft sampling). The draft head
+# proposes only tokens from the 65k shortlist (LLAMA_MTP_SHORTLIST); the main model still verifies every token
+# against its full vocabulary.
 #
 # Copy of the launcher used on the machine this was measured on, with the paths and port made settable.
 # Start:  loyal-stack          Stop:  loyal-stack --stop
 #
-#   LOYAL_BIN    directory with the patched llama-server   (default ~/.local/opt/loyal-llama-mmvq/bin)
+#   LOYAL_BIN    directory with the patched llama-server   (default ~/.local/opt/loyal-llama-speed/bin)
 #   LOYAL_MODEL  the grafted TQ2_0 GGUF                    (default ~/models/loyal-6gb-tq2-mtpgraft.gguf)
 #   LOYAL_PORT   port on 127.0.0.1                         (default 8081)
 #   LOYAL_CTX    context size                              (default 131072)
 #   LOYAL_LOGDIR directory for server.log                  (default ~/.local/state/loyal-stack)
+#   LOYAL_SHORTLIST  token ids the MTP draft head may propose (default ../shortlist/ids-general-65k.bin
+#                    next to this script, or ~/.local/opt/loyal-llama-speed/ids-general-65k.bin)
 set -euo pipefail
 PORT=${LOYAL_PORT:-8081}
 CTX=${LOYAL_CTX:-131072}
-BIN="$HOME/.local/opt/loyal-llama-mmvq2/bin"   # llama.cpp + patches 0001 and 0002
+BIN=${LOYAL_BIN:-$HOME/.local/opt/loyal-llama-speed/bin}   # llama.cpp + patches 0001-0006 (the speed build); before: ~/.local/opt/loyal-llama-mmvq2/bin
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+SHORTLIST=${LOYAL_SHORTLIST:-$HERE/../shortlist/ids-general-65k.bin}
+[ -r "$SHORTLIST" ] || SHORTLIST="$HOME/.local/opt/loyal-llama-speed/ids-general-65k.bin"
 MODEL=${LOYAL_MODEL:-$HOME/models/loyal-6gb-tq2-mtpgraft.gguf}
 LOGDIR=${LOYAL_LOGDIR:-$HOME/.local/state/loyal-stack}; mkdir -p "$LOGDIR"
 LOG="$LOGDIR/server.log"
@@ -49,6 +56,7 @@ esac
 
 [ -x "$BIN/llama-server" ] || { echo "no llama-server in $BIN (set LOYAL_BIN)"; exit 1; }
 [ -f "$MODEL" ] || { echo "model not found: $MODEL (set LOYAL_MODEL)"; exit 1; }
+[ -r "$SHORTLIST" ] || { echo "shortlist not found: $SHORTLIST (set LOYAL_SHORTLIST)"; exit 1; }
 if [ -n "$(loyal_pids)" ]; then echo "Loyal is already running on port $PORT"; exit 0; fi
 if port_busy; then
   echo "port $PORT is already in use by another server (set LOYAL_PORT)"
@@ -60,14 +68,16 @@ systemctl --user reset-failed "$UNIT.service" 2>/dev/null || true
 systemd-run --user --quiet --collect --unit="$UNIT" \
   -p "StandardOutput=append:$LOG" -p "StandardError=append:$LOG" \
   --setenv=LD_LIBRARY_PATH="$BIN" \
+  --setenv=LLAMA_MTP_SHORTLIST="$SHORTLIST" \
   "$BIN/llama-server" \
   -m "$MODEL" \
   -dev Vulkan0 -ngl 99 -fa on \
   -ctk q8_0 -ctv q8_0 \
   -c "$CTX" -np 1 \
   --jinja --reasoning-format deepseek \
+  --checkpoint-min-step 4096 \
   --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 1.5 \
-  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-sampling probabilistic \
   --host 127.0.0.1 --port "$PORT"
 
 echo -n "waiting for Loyal"

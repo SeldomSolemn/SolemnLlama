@@ -36,6 +36,10 @@ LOG="$LOGDIR/llama.log"; [ "$LLAMA_PORT" != 8081 ] && LOG="$LOGDIR/llama-$LLAMA_
 #     (2) checks the prompt speed right after the start and restarts with one more layer in RAM if it collapsed.
 #   QWEN_CPU_LAYERS=N starts with exactly N expert layers in RAM instead of the launcher's own pick
 #   (full with 1 layer: ~116-120 tok/s and ~200 MiB more headroom).
+# Context checkpoints (2026-12-16): the model is hybrid (recurrent layers), so llama-server can only go back to a
+#   saved checkpoint when a prompt differs from what it read before. --checkpoint-min-step 4096 (default 8192) keeps
+#   them twice as dense: going back costs at most ~4K tokens of re-reading. Each is held in RAM (not VRAM); the
+#   number stays capped by --ctx-checkpoints (default 32). Undo: remove the flag.
 # OC_CTX is what OpenCode is told. One slot (-np 1): each request gets the whole context, a second one waits.
 #   - sleep: after SLEEP seconds without a request the server unloads the model and frees the VRAM
 #     (--sleep-idle-seconds); the process and the port stay, and the next request loads the model again, so
@@ -242,6 +246,7 @@ else
       -c "$CTX" -np 1 -b "$BATCH" -ub "$UB" \
       "${SPEC[@]}" \
       --jinja \
+      --checkpoint-min-step 4096 \
       --reasoning-effort xhigh \
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
       "${SLEEP_ARGS[@]}" \

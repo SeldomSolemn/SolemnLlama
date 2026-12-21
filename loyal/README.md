@@ -14,11 +14,41 @@ Decode speed on app-shaped requests at temperature 1.0 (chat / coding, tok/s):
 | Start: TQ1_0 file, LoyalAI's build | about 39 | about 39 |
 | TQ2_0 repack, old kernel | 55.1 | 58.5 |
 | New kernel, no drafting | 58.6 | 58.5 |
-| New kernel, grafted MTP head, 2 draft tokens (in use) | 76.1 | 86.9 |
+| New kernel, grafted MTP head, 2 draft tokens | 76.1 | 86.9 |
 | Same, live check after switching over | 78.4 | 97.3 |
 | Same, temperature 0.6 | 80.7 | 98.4 |
+| Speed build: patches 0003-0006, 65k shortlist, probabilistic drafts (in use) | 82.5 | 87.2 |
 
 Every row and the setups that were tried and dropped are in `bench/results.md`.
+
+## Speed build (patches 0003-0006)
+
+Four more patches on top of 0001 and 0002, measured on 2026-12-16. Together with the 65k shortlist they make
+decode about 6.7% faster:
+
+- `0003`: fuses the sign multiply into the Hadamard transform (one dispatch instead of three).
+- `0004`: adds single-batch, 2-column and output-head matrix-vector cases to the `test-backend-ops` perf tests.
+- `0005`: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`), as patches
+  0004/0005 of the Qwen4 build do. The main model still verifies every token against its full vocabulary.
+- `0006`: grows the Vulkan submissions of a graph instead of stopping after three doublings, and skips an extra
+  submission for graphs below 300 nodes.
+
+The shortlist is [`../shortlist/ids-general-65k.bin`](../shortlist/ids-general-65k.bin): 64,901 sorted int32 token
+ids, `ids-32k.bin` plus every ASCII token with an id below 60,000. The launcher also turns on probabilistic draft
+sampling (`--spec-draft-sampling probabilistic`), which measured about 6% faster than greedy drafts on this model.
+
+Measured against the previous build (patches 0001 and 0002, full draft head, same flags otherwise): 10 prompts
+(6 chat, 2 coding, 2 edit) x 2 seeds x 320 tokens, temperature 1.0, 131,072 context, 20 paired requests.
+
+| Build | Chat | Coding | Edit | All |
+|---|---:|---:|---:|---:|
+| Previous: patches 0001-0002, full draft head | 77.5 | 79.9 | 88.2 | 79.9 |
+| Speed build: patches 0001-0006, 65k shortlist | 82.5 | 87.2 | 92.6 | 85.2 |
+
+Paired over the 20 requests: +6.7% (+/- 2.1%, 95%), faster in 19 of 20 (chat +6.5%, coding +9.2%, edit +4.9%).
+At temperature 0 the warm-up output was identical to the previous build, and in a separate greedy run all 12
+outputs were identical. Perplexity was unchanged (6.9569). The draft acceptance was about the same (0.542 before,
+0.540 after).
 
 This is one model on one card. Nothing here was tested on other hardware.
 
@@ -43,6 +73,11 @@ This is one model on one card. Nothing here was tested on other hardware.
 |---|---|
 | `patches/0001-vulkan-tq2-0-integer-dot-mmvq.patch` | The kernel: three edits in the Vulkan backend. |
 | `patches/0002-vulkan-tq2-0-dedicated-matvec-kernel.patch` | A dedicated TQ2_0 mat-vec shader on top of 0001: each weight byte read once; 3-token verify step 28.6 -> 24.2 ms. |
+| `patches/0003-vulkan-hadamard-sign-fusion.patch` | Speed build: fuses the sign multiply into the Hadamard transform. |
+| `patches/0004-tests-matvec-perf-cases.patch` | Speed build: more matrix-vector perf cases in `test-backend-ops`. |
+| `patches/0005-qwen35-mtp-shortlist-head.patch` | Speed build: the MTP draft head scores a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
+| `patches/0006-vulkan-grow-graph-submissions.patch` | Speed build: larger Vulkan submissions per graph. |
+| `../shortlist/ids-general-65k.bin` | The 65k shortlist the speed build's draft head proposes from. |
 | `repack.sh`, `types.txt` | The TQ1_0 to TQ2_0 repack and the per-tensor type list it uses. |
 | `make-mtp.md` | How the MTP block is exported from shard 18 of the base Qwen3.8-27B. |
 | `graft.py` | Adds the MTP block to a copy of Loyal's GGUF. |
@@ -56,13 +91,17 @@ Base: upstream [llama.cpp](https://github.com/ggml-org/llama.cpp) at `1f1e6cb26a
 LoyalAI's patch `runtime/llama-cpp-explicit-post.patch` from the
 [LoyalAI/loyal-6gb](https://huggingface.co/LoyalAI/loyal-6gb) model repository (sha256
 `ca5c760cb0879a83279f9d0675892b1b8b9e0f7b62a736bb960a87f8784c39b6`). That patch is not copied here; get it from there.
-The kernel patch applies on top of both.
+The kernel patches apply on top of both, and the speed build adds patches 0003-0006 on top of those.
 
     git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
     git checkout 1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c
     git apply /path/to/loyal-6gb/runtime/llama-cpp-explicit-post.patch
     git apply /path/to/SolemnLlama/loyal/patches/0001-vulkan-tq2-0-integer-dot-mmvq.patch
     git apply /path/to/SolemnLlama/loyal/patches/0002-vulkan-tq2-0-dedicated-matvec-kernel.patch
+    git apply /path/to/SolemnLlama/loyal/patches/0003-vulkan-hadamard-sign-fusion.patch
+    git apply /path/to/SolemnLlama/loyal/patches/0004-tests-matvec-perf-cases.patch
+    git apply /path/to/SolemnLlama/loyal/patches/0005-qwen35-mtp-shortlist-head.patch
+    git apply /path/to/SolemnLlama/loyal/patches/0006-vulkan-grow-graph-submissions.patch
     cmake -B build -G Ninja -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF
     cmake --build build -j "$(nproc)" --target llama-server llama-bench llama-quantize llama-perplexity test-backend-ops
 
@@ -82,10 +121,12 @@ Run it:
 
 Or directly:
 
+    LLAMA_MTP_SHORTLIST=/path/to/SolemnLlama/shortlist/ids-general-65k.bin \
     ./build/bin/llama-server -m loyal-6gb-tq2-mtpgraft.gguf -dev Vulkan0 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 \
-      -c 131072 -np 1 --jinja --reasoning-format deepseek \
+      -c 131072 -np 1 --jinja --reasoning-format deepseek --checkpoint-min-step 4096 \
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 1.5 \
-      --spec-type draft-mtp --spec-draft-n-max 2 --host 127.0.0.1 --port 8081
+      --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-sampling probabilistic \
+      --host 127.0.0.1 --port 8081
 
 The server listens on 127.0.0.1 only and has no API key. Do not put it on a network as it is.
 
@@ -116,6 +157,8 @@ Each step is a separate file, so going back means pointing the server at the ear
 
 - Without MTP drafting: drop `--spec-type draft-mtp --spec-draft-n-max 2` and use `loyal-6gb-tq2.gguf`.
 - Without the kernel: build without `0001-vulkan-tq2-0-integer-dot-mmvq.patch`. The TQ2_0 file still works.
+- Without the speed build: build only 0001 and 0002 and unset `LLAMA_MTP_SHORTLIST`; the draft head then scores the
+  full vocabulary. The previous build is kept in `~/.local/opt/loyal-llama-mmvq2/bin`.
 - Back to the original: the TQ1_0 `loyal-6gb.gguf` with LoyalAI's build (upstream plus their patch only).
 
 ## In the stack

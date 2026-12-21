@@ -1,0 +1,32 @@
+From bee09d9a84016c4c58895e6d4da26ff624cb0556 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:13:58 -0600
+Subject: [PATCH 4/6] tests: add single-batch, 2-column and output-head matvec
+ perf cases
+
+---
+ tests/test-backend-ops.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 1336066..a149608 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -15722,11 +15722,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     std::vector<std::unique_ptr<test_case>> test_cases;
+ 
+     // Loyal TQ2_0 shapes (Qwen3.8-27B hybrid)
+-    for (int n : {1, 3, 4, 8}) {
++    for (int n : {1, 2, 3, 4, 8}) {
+         for (auto mk : std::vector<std::pair<int,int>>{{17408,5120},{5120,17408},{10240,5120},{6144,5120},{5120,6144},{12288,5120},{1024,5120}}) {
+             test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, mk.first, n, mk.second, {n == 1 ? 4 : 1, 1}, {1, 1}));
++            if (n == 1) {
++                test_cases.emplace_back(new test_mul_mat(GGML_TYPE_TQ2_0, GGML_TYPE_F32, mk.first, n, mk.second, {1, 1}, {1, 1}));
++            }
+         }
+     }
++    // output head
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q3_K, GGML_TYPE_F32, 248320, 1, 5120, {1, 1}, {1, 1}));
+ 
+     test_cases.emplace_back(new test_timestep_embedding());
+     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));

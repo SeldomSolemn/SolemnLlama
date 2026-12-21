@@ -1,0 +1,90 @@
+From 2b7487bd2ed423c916ddd906a62285224f3d9350 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:41:03 -0600
+Subject: [PATCH 6/6] vulkan: grow the submissions of a graph, each one costs
+ GPU idle time
+
+Double the flop and node limits after every submission instead of stopping after three doublings with a fixed limit of 100 nodes. Graphs below 300 nodes no longer get an extra submission for the almost_ready fence. GGML_VK_MAX_NODES_PER_SUBMIT still sets a fixed limit.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h |  1 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     | 24 +++++++++++++++---------
+ 2 files changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 2591eff..703a201 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -776,6 +776,7 @@ struct vk_device_struct {
+     bool add_rms_fusion;
+     uint32_t partials_binding_alignment;
+     uint32_t max_nodes_per_submit;
++    bool fixed_nodes_per_submit {}; // set by GGML_VK_MAX_NODES_PER_SUBMIT
+ 
+     bool shader_64b_indexing;
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index a08951e..38cbbd8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -5031,6 +5031,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+         if (GGML_VK_MAX_NODES_PER_SUBMIT != nullptr) {
+             uint32_t max_nodes_per_submit = std::stoul(GGML_VK_MAX_NODES_PER_SUBMIT);
+             device->max_nodes_per_submit = std::max(max_nodes_per_submit, 1u);
++            device->fixed_nodes_per_submit = true;
+         }
+ 
+         const bool force_disable_f16 = getenv("GGML_VK_DISABLE_F16") != nullptr;
+@@ -16283,11 +16284,13 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+     // Estimate the amount of compute work using flops, and submit every 200 GFLOP
+     // (and scaled down based on total graph flops, so smaller models submit earlier).
+     // Also submit at least every 100 nodes, in case there are workloads without heavy compute.
++    // The GPU idles for about 30 us between two submissions, so both limits double after each one:
++    // the first submission starts the GPU early, the later ones have more time to be recorded.
+     uint32_t submitted_nodes = 0;
+-    uint32_t submit_count = 0;
+     uint64_t batch_flops = 0;
+     uint64_t total_flops = 0;
+-    uint64_t flops_cap = 200'000'000'000ULL;
++    const uint64_t flops_cap_default = 200'000'000'000ULL;
++    uint64_t flops_cap = flops_cap_default;
+ 
+     // On weaker AMD GPUs larger submissions can hit a driver timeout, submit more often to avoid this
+     if (ctx->device->vendor_id == VK_VENDOR_ID_AMD && ctx->device->shader_core_count > 0) {
+@@ -16299,7 +16302,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+     }
+     // small graphs gain nothing from splitting, each submit costs CPU time
+     uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
+-        std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
++        std::clamp(ctx->last_total_flops / 80u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
++    uint32_t nodes_per_submit = ctx->device->max_nodes_per_submit;
++    // the node limit also guards against the driver timeout, so it only grows on GPUs with the full flop limit
++    const bool     nodes_grow = !ctx->device->fixed_nodes_per_submit && flops_cap == flops_cap_default;
++    const uint32_t nodes_cap  = nodes_grow ? std::max(nodes_per_submit, 1600u) : nodes_per_submit;
+ 
+     auto const submit_after = [&](int start, int end) {
+         if (ctx->device->serialize_submissions) {
+@@ -16325,10 +16332,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         first_node_in_batch = true;
+         submitted_nodes = 0;
+         batch_flops = 0;
+-        if (submit_count < 3) {
+-            flops_per_submit *= 2;
+-        }
+-        submit_count++;
++        flops_per_submit = std::min(flops_per_submit * 2, flops_cap);
++        nodes_per_submit = std::min(nodes_per_submit * 2, nodes_cap);
+     };
+ 
+     for (int i = 0; i < cgraph->n_nodes; i++) {
+@@ -16619,8 +16624,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         }
+ 
+         // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
+-        bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
+-        bool submit = (submitted_nodes >= ctx->device->max_nodes_per_submit) ||
++        // A small graph is done too soon for the sleep on this fence to be worth one more submission
++        bool almost_ready = cgraph->n_nodes >= 300 && (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
++        bool submit = (submitted_nodes >= nodes_per_submit) ||
+                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+                       (almost_ready && !ctx->almost_ready_fence_pending);

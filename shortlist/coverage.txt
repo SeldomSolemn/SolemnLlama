@@ -17,3 +17,7 @@ list                    chat            code            edit            all
 ids-32k.bin             92.6  0.360     105.3  0.447    117.3  0.526     99.1
 ids-general-50k.bin     99.0  0.409     105.2  0.449    120.5  0.549    103.9
 The text was identical with both lists. The output rows take 81 MiB of VRAM instead of 54 MiB.
+
+ids-general-65k.bin (64901 ids, used by Loyal's speed build, see ../loyal/README.md)
+This list is ids-32k.bin plus every normal token that is pure ASCII and has an id below 60000. On Loyal 6GB, greedy,
+it was 5.1% faster than the full draft head, where ids-64k.bin was 1.0% faster (loyal/bench/results.md).

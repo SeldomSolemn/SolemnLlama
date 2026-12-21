@@ -1,0 +1,373 @@
+From 68eab776a4711e2c6be70d7d73a5b2fd00c7ba5b Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:26:26 -0600
+Subject: [PATCH 3/6] vulkan: fuse the sign multiply into the hadamard
+ transform
+
+Detect MUL_MAT (hadamard hint) -> RESHAPE -> MUL by a same-size f32 vector and run it as one fwht dispatch. fwht.comp gets a third binding for the vector and a has_sign push constant. The graph reorder pass keeps the pattern together and keeps the fwht input alive through the fused output.
+
+Adds MUL_MAT_HADAMARD_SIGN cases to test-backend-ops.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-common.h     |  2 +-
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  4 +-
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  4 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 82 ++++++++++++++++---
+ ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp |  6 +-
+ tests/test-backend-ops.cpp                    | 73 +++++++++++++++++
+ 6 files changed, 158 insertions(+), 13 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index 301df8d..39cd2cd 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -120,7 +120,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ // operators
+ void ggml_vk_cpy_to_contiguous(ggml_backend_vk_context * ctx, vk_context& subctx, vk_pipeline pipeline, const ggml_tensor * tensor, const vk_subbuffer & in, const vk_subbuffer & out);
+ bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor * dst);
+-void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src, ggml_tensor * dst);
++void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src, const ggml_tensor * sign, ggml_tensor * dst);
+ void ggml_vk_get_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+ void ggml_vk_get_rows_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+ void ggml_vk_acc(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index bd01b76..1558b86 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -210,6 +210,8 @@ struct vk_op_fwht_push_constants {
+     uint32_t src_offset;
+     uint32_t dst_offset;
+     float scale;
++    uint32_t sign_offset;
++    uint32_t has_sign;
+ };
+ 
+ struct vk_op_dsv4_hc_comb_push_constants {
+@@ -1044,8 +1046,8 @@ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context *
+ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_fwht_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+     p.src_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+     p.dst_offset = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
++    p.sign_offset = src1 ? get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type) : 0;
+ 
+-    GGML_UNUSED(src1);
+     GGML_UNUSED(src2);
+     GGML_UNUSED(src3);
+ }
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index fb2dfec..2591eff 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -594,6 +594,9 @@ static constexpr std::initializer_list<ggml_op> rms_norm_view_set_rows_pattern {
+ 
+ static constexpr std::initializer_list<ggml_op> rope_view_set_rows_pattern { GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS };
+ 
++// hadamard transform, then an elementwise multiply by a same-size vector (sign flips)
++static constexpr std::initializer_list<ggml_op> fwht_sign_pattern { GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_MUL };
++
+ // scale_out*sigmoid(scale_in*x) as the hc_post weights (qwen4exp hc_combine)
+ static constexpr std::initializer_list<ggml_op> hc_post_gate_pattern { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
+ 
+@@ -1386,6 +1389,7 @@ struct ggml_backend_vk_context {
+     // QSA indexer gather+add+top_k fused into one radix-select
+     bool fused_topk_qsa {};
+     bool fused_hc_post_gate {};
++    bool fused_fwht_sign {};
+     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
+ 
+     // for GGML_VK_PERF_LOGGER
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index bc46cee..a08951e 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4173,8 +4173,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             const bool wide = n > fwht_max_subgroup_n || n / sg > fwht_max_subgroup_el_w;
+             if (use_subgroup && !wide) {
+                 if (device->subgroup_size <= n) {
+-                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_f32", fwht_f32_len, fwht_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
+-                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_f16", fwht_f16_len, fwht_f16_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
++                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_f32", fwht_f32_len, fwht_f32_data, "main", 3, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
++                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_f16", fwht_f16_len, fwht_f16_data, "main", 3, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
+                     device->fwht_rows_per_wg[idx] = fwht_rows;
+                 }
+             } else {
+@@ -4183,8 +4183,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 const uint32_t rows       = wide ? 1u : fwht_rows;
+                 if ((uint64_t)rows * n * sizeof(float) <= device->properties.limits.maxComputeSharedMemorySize &&
+                     block_size * rows <= device->properties.limits.maxComputeWorkGroupInvocations) {
+-                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_f32", fwht_shmem_f32_len, fwht_shmem_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+-                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_shmem_f16", fwht_shmem_f16_len, fwht_shmem_f16_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_f32", fwht_shmem_f32_len, fwht_shmem_f32_data, "main", 3, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_shmem_f16", fwht_shmem_f16_len, fwht_shmem_f16_data, "main", 3, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+                     device->fwht_rows_per_wg[idx] = rows;
+                 }
+             }
+@@ -8210,7 +8210,7 @@ static int ggml_vk_fwht_pipeline_idx(int64_t n) {
+ }
+ 
+ bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor * dst) {
+-    if (ctx->num_additional_fused_ops != 0) {
++    if (ctx->num_additional_fused_ops != 0 && !ctx->fused_fwht_sign) {
+         return false;
+     }
+ 
+@@ -8241,7 +8241,8 @@ bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor
+     return true;
+ }
+ 
+-void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src, ggml_tensor * dst) {
++// sign is optional: when set, each output element is multiplied by the matching sign element
++void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src, const ggml_tensor * sign, ggml_tensor * dst) {
+     const int idx = ggml_vk_fwht_pipeline_idx(src->ne[0]);
+     vk_pipeline pipeline = src->type == GGML_TYPE_F16 ? ctx->device->pipeline_fwht_f16[idx] : ctx->device->pipeline_fwht_f32[idx];
+ 
+@@ -8256,16 +8257,20 @@ void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_
+ 
+     const vk_subbuffer src_buf = ggml_vk_tensor_subbuffer(ctx, src, true);
+     const vk_subbuffer dst_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
++    // binding 2 must hold a valid buffer even when the shader does not read it
++    const vk_subbuffer sign_buf = sign ? ggml_vk_tensor_subbuffer(ctx, sign, true) : src_buf;
+ 
+     vk_op_fwht_push_constants pc = {
+         n_rows,
+         0,
+         0,
+         1.0f / std::sqrt((float)src->ne[0]),
++        0,
++        sign ? 1u : 0u,
+     };
+-    init_pushconst_tensor_offsets(ctx, pc, src, nullptr, nullptr, nullptr, dst);
++    init_pushconst_tensor_offsets(ctx, pc, src, sign, nullptr, nullptr, dst);
+ 
+-    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { src_buf, dst_buf }, pc, { workgroups_x, 1, 1 });
++    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { src_buf, dst_buf, sign_buf }, pc, { workgroups_x, 1, 1 });
+ }
+ 
+ static uint32_t ggml_vk_nb_elem(const ggml_tensor * t, int i) {
+@@ -8487,7 +8492,13 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
+             m_offset += cur_M_size;
+         }
+     } else if (ggml_vk_can_use_fwht(ctx, src1, dst)) {
+-        ggml_vk_fwht(ctx, subctx, src1, dst);
++        if (ctx->fused_fwht_sign) {
++            ggml_tensor * mul = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
++            const ggml_tensor * reshaped = cgraph->nodes[node_idx + 1];
++            ggml_vk_fwht(ctx, subctx, src1, mul->src[0] == reshaped ? mul->src[1] : mul->src[0], mul);
++        } else {
++            ggml_vk_fwht(ctx, subctx, src1, nullptr, dst);
++        }
+     } else if (src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && ggml_is_permuted(src0) && ggml_is_permuted(src1) && dst->ne[1] == 1 &&
+         // detect 0213 permutation, and batch size of 1
+         src0->nb[0] <= src0->nb[2] &&
+@@ -15443,6 +15454,44 @@ static bool ggml_vk_can_fuse_hc_post_gate(const struct ggml_cgraph * cgraph, int
+            ggml_are_same_shape(scale_in->src[0], scale_out);
+ }
+ 
++// edges and shapes only, so the graph reorder pass can use it before buffers exist
++static bool ggml_vk_is_fwht_sign_pattern(const struct ggml_cgraph * cgraph, int node_idx) {
++    if (node_idx + (int)fwht_sign_pattern.size() > cgraph->n_nodes) {
++        return false;
++    }
++    const ggml_tensor * mm       = cgraph->nodes[node_idx];
++    const ggml_tensor * reshaped = cgraph->nodes[node_idx + 1];
++    const ggml_tensor * mul      = cgraph->nodes[node_idx + 2];
++
++    if (mm->op != GGML_OP_MUL_MAT || reshaped->op != GGML_OP_RESHAPE || mul->op != GGML_OP_MUL) {
++        return false;
++    }
++    if (ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_IS_HADAMARD || mm->src[2] != nullptr) {
++        return false;
++    }
++    if (reshaped->src[0] != mm || (mul->src[0] != reshaped && mul->src[1] != reshaped) || mul->src[0] == mul->src[1]) {
++        return false;
++    }
++    const ggml_tensor * sign = mul->src[0] == reshaped ? mul->src[1] : mul->src[0];
++    // the shader indexes sign and dst with the flat element index, so no broadcast
++    return mul->type == GGML_TYPE_F32 && sign->type == GGML_TYPE_F32 &&
++           ggml_nelements(sign) == ggml_nelements(mm) && ggml_nelements(mul) == ggml_nelements(mm) &&
++           ggml_is_contiguous(sign) && ggml_is_contiguous(mul);
++}
++
++static bool ggml_vk_can_fuse_fwht_sign(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    if (!ggml_vk_is_fwht_sign_pattern(cgraph, node_idx) ||
++        !ggml_can_fuse_subgraph(cgraph, node_idx, fwht_sign_pattern, { node_idx + 2 })) {
++        return false;
++    }
++    const ggml_tensor * mm = cgraph->nodes[node_idx];
++    // a split mul_mat does not reach the fwht path
++    if (ggml_nbytes(mm->src[0]) > ctx->device->properties.limits.maxStorageBufferRange) {
++        return false;
++    }
++    return ggml_vk_can_use_fwht(ctx, mm->src[1], mm);
++}
++
+ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx, std::initializer_list<enum ggml_op> ops) {
+     if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_MUL) {
+         return ggml_vk_can_fuse_unary_mul_pair(cgraph, node_idx);
+@@ -16315,6 +16364,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_topk_moe_scale = false;
+         ctx->fused_topk_qsa = false;
+         ctx->fused_hc_post_gate = false;
++        ctx->fused_fwht_sign = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+         const char *fusion_string {};
+         if (!ctx->device->disable_fusion) {
+@@ -16323,6 +16373,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->num_additional_fused_ops = num_adds - 1;
+                 fusion_string = "MULTI_ADD";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
++            } else if (ggml_vk_can_fuse_fwht_sign(ctx, cgraph, i)) {
++                ctx->num_additional_fused_ops = fwht_sign_pattern.size() - 1;
++                ctx->fused_fwht_sign = true;
++                fusion_string = "FWHT_SIGN";
++                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_ADD })) {
+                 ctx->num_additional_fused_ops = 2;
+                 fusion_string = "MUL_MAT_ADD_ADD";
+@@ -16557,6 +16612,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_topk_moe_scale = false;
+                 ctx->fused_topk_qsa = false;
+                 ctx->fused_hc_post_gate = false;
++                ctx->fused_fwht_sign = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+                 fusion_string = nullptr;
+             }
+@@ -16828,6 +16884,11 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             keep_pattern(hc_post_gate_pattern);
+             continue;
+         }
++        if (match_pattern(fwht_sign_pattern, first_unused) && ggml_vk_is_fwht_sign_pattern(graph, first_unused)) {
++            add_pattern_alloc_deps(fwht_sign_pattern, first_unused + (int) fwht_sign_pattern.size() - 1);
++            keep_pattern(fwht_sign_pattern);
++            continue;
++        }
+ 
+         // First, grab the next unused node.
+         current_set.push_back(first_unused);
+@@ -16868,7 +16929,8 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
+                 match_pattern(rms_norm_view_set_rows_pattern, j) ||
+                 match_pattern(rope_view_set_rows_pattern, j) ||
+-                match_pattern(hc_post_gate_pattern, j)) {
++                match_pattern(hc_post_gate_pattern, j) ||
++                (match_pattern(fwht_sign_pattern, j) && ggml_vk_is_fwht_sign_pattern(graph, j))) {
+                 continue;
+             }
+             bool ok = true;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+index d279d43..c84b090 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+@@ -19,10 +19,13 @@ layout(push_constant) uniform parameter
+     uint src_offset;
+     uint dst_offset;
+     float scale;
++    uint sign_offset;
++    uint has_sign;
+ };
+ 
+ layout(binding = 0, std430) readonly buffer A { A_TYPE data_a[]; };
+ layout(binding = 1, std430) writeonly buffer D { float data_d[]; };
++layout(binding = 2, std430) readonly buffer S { float data_s[]; };
+ 
+ const uint EL_W = N / BLOCK_SIZE;
+ 
+@@ -107,7 +110,8 @@ void main() {
+ #endif
+             [[unroll]]
+             for (uint i = 0; i < EL_W; ++i) {
+-                data_d[dst_offset + row_offset + i * BLOCK_SIZE + tid] = reg[i];
++                const uint el = row_offset + i * BLOCK_SIZE + tid;
++                data_d[dst_offset + el] = has_sign != 0 ? reg[i] * data_s[sign_offset + el] : reg[i];
+             }
+ #ifdef FWHT_SHMEM
+         }
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index ff9fd78..1336066 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -6689,6 +6689,71 @@ struct test_mul_mat_hadamard : public test_mul_mat {
+     }
+ };
+ 
++// hadamard mul_mat -> reshape -> mul by a +-1 vector (fused in some backends)
++struct test_mul_mat_hadamard_sign : public test_case {
++    const ggml_type type_b;
++    const int64_t n;
++    const int64_t rows;
++    const bool sign_first;
++
++    std::string vars() override {
++        return VARS_TO_STR4(type_b, n, rows, sign_first);
++    }
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "MUL_MAT_HADAMARD_SIGN";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    test_mul_mat_hadamard_sign(ggml_type type_b = GGML_TYPE_F32, int64_t n = 1024, int64_t rows = 5, bool sign_first = false)
++        : type_b(type_b), n(n), rows(rows), sign_first(sign_first) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n);
++        ggml_set_name(a, "a");
++        ggml_tensor * b = ggml_new_tensor_2d(ctx, type_b, n, rows);
++        ggml_set_name(b, "b");
++        ggml_tensor * sign = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n * rows);
++        ggml_set_name(sign, "sign");
++
++        ggml_tensor * h = ggml_mul_mat(ctx, a, b);
++        ggml_mul_mat_set_hint(h, GGML_HINT_SRC0_IS_HADAMARD);
++        ggml_tensor * flat = ggml_reshape_1d(ctx, h, n * rows);
++        ggml_tensor * out = sign_first ? ggml_mul(ctx, sign, flat) : ggml_mul(ctx, flat, sign);
++        ggml_set_name(out, "out");
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            if (strcmp(t->name, "a") == 0) {
++                std::vector<float> data(n * n);
++                const float scale = 1.0f / sqrtf((float)n);
++                for (int64_t r = 0; r < n; r++) {
++                    for (int64_t i = 0; i < n; i++) {
++                        int pop = 0;
++                        for (int64_t val = r & i; val; val >>= 1) {
++                            pop += (val & 1);
++                        }
++                        data[r * n + i] = (pop % 2 == 0) ? scale : -scale;
++                    }
++                }
++                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(float));
++            } else if (strcmp(t->name, "sign") == 0) {
++                std::vector<float> data(n * rows);
++                for (int64_t i = 0; i < n * rows; i++) {
++                    data[i] = ((i * 2654435761u) >> 7) & 1 ? 1.0f : -1.0f;
++                }
++                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(float));
++            } else if (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16) {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
++
+ // FP4 W4A8 path (GGML_PREC_Q8 on src1 disallows 4-bit activations)
+ struct test_mul_mat_w4a8 : public test_mul_mat {
+     test_mul_mat_w4a8(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
+@@ -13550,6 +13615,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 4096, 1, 4096));
+     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 8192, 1, 8192));
+     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 1024, 7, 1024));  // many rows
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 1024, 5));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 1024, 17));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 1024, 6, true));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 64, 1));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 256, 512));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 8192, 2));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F16, 1024, 5));
++    test_cases.emplace_back(new test_mul_mat_hadamard_sign(GGML_TYPE_F32, 32, 3)); // no fwht pipeline (N<64)
+ 
+     // src1 precision: few-row paths, aligned tiles, partial tiles (K and output), broadcast batches
+     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0}) {

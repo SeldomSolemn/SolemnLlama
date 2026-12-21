@@ -80,3 +80,45 @@ llama.cpp's draft-simple path on this hybrid model was slow, about 17-22 tok/s.
 - Greedy output (temp 0), old kernel against new kernel, three prompts: identical on one; on the other two the
   outputs split after 302 and 366 characters, from the q8_1 rounding of the activations.
 - Greedy output, new kernel without drafting against grafted MTP with 2 draft tokens: identical on all three.
+
+## Speed build: patches 0003-0006 and the 65k shortlist (measured 2026-12-16)
+
+"Previous" is the build from patches 0001 and 0002 with the full draft head (`~/.local/opt/loyal-llama-mmvq2/bin`).
+"Speed build" is patches 0001-0006 with `LLAMA_MTP_SHORTLIST=ids-general-65k.bin`. Both ran with the same flags,
+including `--spec-draft-sampling probabilistic`, at temperature 1.0 and 131,072 context. 10 prompts (6 chat, 2 coding,
+2 edit), 2 seeds, 320 tokens each: 20 paired requests. tok/s is decode speed; the number in brackets is draft
+acceptance.
+
+| Build | Chat | Coding | Edit | All |
+|---|---:|---:|---:|---:|
+| Previous | 77.5 (0.512) | 79.9 (0.530) | 88.2 (0.658) | 79.9 (0.542) |
+| Speed build | 82.5 (0.498) | 87.2 (0.573) | 92.6 (0.652) | 85.2 (0.540) |
+
+Paired over the 20 requests: +6.7% (+/- 2.1%, 95%), faster in 19 of 20 (chat +6.5%, coding +9.2%, edit +4.9%).
+
+Earlier runs of the same speed build with the `ids-64k.bin` shortlist, 6 prompts x 2 seeds:
+
+| Run | Previous, all | Speed build, all | Paired |
+|---|---:|---:|---|
+| Temperature 1.0 | 79.2 | 84.6 | +6.9% (+/- 2.9%), faster in 11 of 12 |
+| Temperature 0 | 88.4 | 93.9 | +6.4% (+/- 1.5%), faster in 12 of 12 |
+
+Shortlists on the speed build, greedy (temperature 0), 8 prompts (6 chat, 1 coding, 1 edit) x 2 seeds x 320 tokens,
+16 paired requests:
+
+| Shortlist | Chat | Coding | Edit | All | Against the full draft head |
+|---|---:|---:|---:|---:|---|
+| Full draft head | 87.9 | 97.0 | 106.3 | 91.0 | |
+| `ids-64k.bin` | 87.8 | 101.6 | 110.3 | 91.7 | +1.0% (+/- 1.6%) |
+| `ids-general-65k.bin` | 92.0 | 101.6 | 114.0 | 95.4 | +5.1% (+/- 1.2%) |
+| `ids-general-65k.bin` plus ASCII tokens with id below 80,000 | 91.7 | 100.2 | 110.1 | 94.7 | +4.1% (+/- 0.8%) |
+
+Probabilistic against greedy draft sampling, on the build with the sign fusion only, 6 prompts x 2 seeds,
+temperature 1.0: 75.2 -> 79.8 tok/s, +5.9% (+/- 4.5%).
+
+Quality:
+
+- Temperature 0: the warm-up output of the speed build was identical to the previous build, and in the greedy run
+  with `ids-64k.bin` all 12 outputs were identical.
+- Perplexity (`llama-perplexity`, 4 chunks of 512, `-ub 1`): 6.9569 before and after the sign fusion and with the
+  speed build.

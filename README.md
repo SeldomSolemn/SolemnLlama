@@ -36,6 +36,7 @@ This is one model on one card. Nothing here was tested on other hardware.
 | `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
 | `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
 | `shortlist/ids-general-50k.bin` | The shortlist: 50,497 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin`, `ids-32k.bin` and `ids-64k.bin` are earlier lists that miss many everyday English words. |
+| `shortlist/ids-general-65k.bin` | The shortlist for Loyal's speed build: 64,901 sorted int32 token ids (`ids-32k.bin` plus every ASCII token with an id below 60,000). |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
 | `gate/` | The checks `update.sh` runs: a fixed text for perplexity and `gate.py` (start, answer, tool call, speed). |
 | `systemd/` | User timer that runs `update.sh check` weekly. |
@@ -53,7 +54,9 @@ each file's header), kept here so the build does not depend on those branches st
 [`loyal/`](loyal/README.md) has the speed work on Loyal 6GB, a 27B ternary model, on the same card: a lossless
 TQ1_0 to TQ2_0 repack, an integer-dot Vulkan matrix-vector kernel for TQ2_0, and the base model's MTP head grafted
 back in for speculative decoding. Decode on app-shaped requests went from about 39 tok/s to about 76-78 tok/s on
-chat and 87-97 tok/s on coding.
+chat and 87-97 tok/s on coding. A later speed build (`loyal/patches/0003`-`0006`: Hadamard sign fusion, a draft-head
+token shortlist and larger Vulkan submissions, with a 65k shortlist) is about 6.7% faster again: 82.5 tok/s on chat
+and 87.2 tok/s on coding.
 
 ## Muse Glimmer 1.5
 
