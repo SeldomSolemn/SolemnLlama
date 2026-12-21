@@ -55,6 +55,13 @@ TQ1_0 to TQ2_0 repack, an integer-dot Vulkan matrix-vector kernel for TQ2_0, and
 back in for speculative decoding. Decode on app-shaped requests went from about 39 tok/s to about 76-78 tok/s on
 chat and 87-97 tok/s on coding.
 
+## Muse Glimmer 1.5
+
+[`glimmer-dflash2/`](glimmer-dflash2/README.md) has the speed work on Muse Glimmer 1.5 30B (`Q3_K_M`) on the same card:
+speculative decoding with the model's DFlash2 assistant, quantized to `Q3_K_S` so that it fits beside the model at 64K
+context, plus n-gram drafting. At 64K, writing went from about 40 tok/s to 54-82 tok/s on chat and 70-88 tok/s on
+coding, and to 245-258 tok/s when a file is given back with edits.
+
 ## Build
 
     git clone https://github.com/ggml-org/llama.cpp ~/src/llama.cpp     # once

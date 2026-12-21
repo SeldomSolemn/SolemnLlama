@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# glimmer-stack: serve Muse Glimmer 1.5 (30B, uncensored, Q3_K_M) on 127.0.0.1:8081, the port the Disconnect
+# (qwen-chat) gateway uses. One model server runs on that port at a time: stop daily Qwen (qwen-stack --stop)
+# or Loyal (loyal-stack --stop) first; the gateway does that by itself when the model is chosen in the app.
+#
+#   glimmer-stack            start with 65,536 tokens of context (the same as --64k)
+#   glimmer-stack --64k       65,536 ctx   needs 14,700 MiB of free VRAM with the drafter, 13,620 without it
+#   glimmer-stack --128k     131,072 ctx   needs 14,400 MiB of free VRAM (it has no room for the drafter)
+#   glimmer-stack --stop     stop it (only this launcher's server; Qwen and Loyal are left alone)
+#
+# Writing speed. Measured 2026-12-20 on the RX 9070 XT (16,304 MiB, the desktop holding ~1,400 of it), every
+# layer on the GPU, 8-bit KV cache. The plain server writes ~40 tok/s whatever the text: each token is one
+# pass over the ~12 GiB of weights on the card, and that keeps the card's memory close to saturated, so
+# faster kernels have little left to win (the newer llama.cpp by itself: +1 to +3%). What helps is proposing
+# several tokens and checking them in one pass ("drafting"). This launcher turns that on in two ways:
+#   - the drafter (64k only): Meta's DFlash-2 assistant for this model, a 5-layer network that reads the main
+#     model's inner state and proposes the next tokens in one go (--spec-type draft-dflash2). A pass that
+#     checks 5 drafted tokens takes 38-40 ms against 25 ms for a plain one, and one that checks 15 takes 68,
+#     so drafts are kept at 5 tokens (--spec-draft-n-max 5). With the sampling below the first drafted token
+#     is kept 67% of the time, the second 40%, then 24%, 16% and 11%: 2.6 tokens per pass on average.
+#   - n-gram drafting (both modes, no VRAM): when the model repeats text that is already in the conversation
+#     (giving a file back with changes, quoting), up to 64 tokens are proposed from there (--spec-type ngram-mod).
+#   Before = the build and settings this launcher had until now (no drafting). Same prompts, back to back,
+#   tok/s while writing:
+#     64k   chat answers               40 -> 54-82      writing and explaining code      40 -> 70-88
+#           a file given back edited   40 -> 245-270    57,000 tokens into the context   38 -> 63
+#           reading a prompt           1,000-1,090 -> 940-1,040 tok/s (the drafter is fed along)
+#     128k  chat answers               40 -> 41         a file given back edited         39-40 -> 138-179
+#           reading a prompt           925 -> 929 tok/s (102,000 tokens)
+#   Every token is still the main model's choice: a drafted token is kept only if the main model picks it too.
+#   The numbers it computes differ in the last digits, because several tokens are checked in one pass: at
+#   temperature 0, 3 of 6 test texts came out the same token for token with and without drafting, and 3
+#   parted ways at a point where two tokens were almost equally likely (1-4% apart).
+#   The drafter file is a Q3_K_S made from the published BF16 one: the published Q4_0 (1,488 MiB) and INT4
+#   (1,755 MiB) files do not fit beside the model at 64k. It gets 96% of the Q4_0 file's tokens per pass.
+#   Every measurement and the scripts: bench/ in this folder (results.tsv).
+#
+# VRAM taken by the server itself: 64k with the drafter 14,450 MiB after loading and 14,500 with 57,000 tokens
+#   read; without the drafter 13,220 after loading, growing by ~4 MiB per 1,000 tokens read to ~13,470;
+#   128k ~13,750 after loading and ~14,190 with 117,000 tokens read.
+#   The model has 39 layers that look back 2,048 tokens and 13 that see everything, so only those 13 keep the
+#   whole context: doubling the context costs ~510 MiB.
+#   With the drafter only 250-450 MiB of VRAM stay free. A program that asks for more while the server runs
+#   gets system memory for the rest and the server keeps its speed (tested: 700 MiB asked for with 458 free),
+#   so it is that program that may stutter. To leave the drafter out and keep ~1,500 MiB free:
+#   GLIMMER_DRAFT=ngram glimmer-stack (n-gram drafting only); GLIMMER_DRAFT=0 turns all drafting off.
+#
+# The server binary is its own copy in ~/.local/opt/glimmer-llama-speed (see VERSION there): unpatched
+# upstream llama.cpp b13559, apart from the builds qwen-stack and loyal-stack run, so updating those does not
+# change this one. The build this launcher ran before (b13257, ~/.local/opt/glimmer-llama) is kept:
+# GLIMMER_BUILD=old glimmer-stack starts it, with no drafting, exactly as before. Both builds know the
+# model's chat format (messages addressed "to=self" for thinking, "to=commentary" before tool calls,
+# "to=user" for the answer) and return the thinking as reasoning_content, apart from the answer.
+#
+# Thinking: the model's template takes reasoning_effort low | medium | high | xhigh (it has no "off") and
+#   thinks at xhigh when it is told nothing. $EFFORT below is what a request gets that names no level; the
+#   app's thinking menu sets it per chat. GLIMMER_EFFORT=high glimmer-stack changes it for one start.
+#   Thinking tokens measured on 2026-12-20 (median; a one-step sum / a three-step word problem, all answers
+#   right): low 39 / 161, medium 146 / 317, high 188 / 428, xhigh 197 / 579.
+#   The level is a hint the model follows, not a limit: --reasoning-budget does nothing for this chat format,
+#   so no setting caps the thinking of one reply.
+# Sampling: the values stored in the model file (temperature 1.0, top-p 0.95, top-k 64).
+# Context checkpoints: with the short-sighted layers the server cannot step back inside what it has read, only
+#   to a saved checkpoint. --checkpoint-min-step 4096 keeps them twice as dense as the default, as in the
+#   other two launchers. Each is ~41 MiB of RAM (not VRAM), at most 32 are kept.
+# Sleep: after $SLEEP seconds without a request the server unloads the model and the drafter and frees the
+#   VRAM; the next request loads them again (~6 s while the files are still in memory, ~33 s if not) and the
+#   conversation is read again. GLIMMER_SLEEP_SECONDS=N changes the time for one start, 0 turns it off.
+#   The server wakes up needing the same VRAM as at the start: if the desktop has taken more of it in the
+#   meantime, it can come back slow. glimmer-stack --stop and a new start put that right (the new start
+#   leaves the drafter out when there is no room for it).
+# Start check: a server that starts with too little free VRAM runs at a fraction of its speed and stays slow.
+#   So the launcher leaves the drafter out when less than it needs is free, refuses to start when even the
+#   plain server would not fit, and measures the prompt speed right after the start: a server that came up
+#   slow with the drafter is started again without it, and one that is slow without it is stopped.
+#   GLIMMER_FORCE=1 skips the checks of free VRAM.
+set -euo pipefail
+
+MODEL=${GLIMMER_MODEL:-$HOME/models/Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf}
+# the drafter: Q3_K_S made with llama-quantize from ggml-org's BF16 conversion of meta-models/Muse-Glimmer-1.5-30B-assistant
+DRAFTER=${GLIMMER_DRAFTER:-$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf}
+NEW_OPT="$HOME/.local/opt/glimmer-llama-speed"   # upstream b13559
+OLD_OPT="$HOME/.local/opt/glimmer-llama"         # b13257, what this launcher ran before the drafting
+OPT=$NEW_OPT; [ "${GLIMMER_BUILD:-}" = old ] && OPT=$OLD_OPT
+BIN="$OPT/bin"
+PORT=${GLIMMER_STACK_PORT:-${QWEN_STACK_PORT:-8081}}   # another port: for testing beside a running server
+LOGDIR="$HOME/.local/state/glimmer-stack"
+LOG="$LOGDIR/llama.log"; [ "$PORT" != 8081 ] && LOG="$LOGDIR/llama-$PORT.log"
+EFFORT=${GLIMMER_EFFORT:-medium}
+case "$EFFORT" in low|medium|high|xhigh) ;; *) echo "GLIMMER_EFFORT=$EFFORT is not a level this model has (low, medium, high, xhigh); using medium"; EFFORT=medium ;; esac
+SLEEP=${GLIMMER_SLEEP_SECONDS:-300}; [[ "$SLEEP" =~ ^[0-9]+$ ]] || SLEEP=300
+SLEEP_ARGS=(); [ "$SLEEP" -gt 0 ] && SLEEP_ARGS=(--sleep-idle-seconds "$SLEEP")
+
+# NEED: MiB of VRAM that must be free before the start = what the server takes with its context full, plus ~150
+# NEED_DRAFTER: the same with the drafter loaded (0: this mode has no room for it)
+case "${1:-}" in
+  ""|--64k) MODE=64k;  CTX=65536;  NEED=13620; NEED_DRAFTER=14700 ;;
+  --128k)   MODE=128k; CTX=131072; NEED=14400; NEED_DRAFTER=0 ;;
+  --stop)   MODE=stop ;;
+  *) echo "usage: glimmer-stack [--64k | --128k | --stop]"; exit 2 ;;
+esac
+
+# this launcher's servers on our port: told apart from Qwen's and Loyal's by the binary they run (either build)
+server_pids() {
+  local p exe new old
+  new=$(readlink -f "$NEW_OPT/bin/llama-server"); old=$(readlink -f "$OLD_OPT/bin/llama-server")
+  for p in $(pgrep -x llama-server || true); do
+    exe=$(readlink -f "/proc/$p/exe" 2>/dev/null)
+    [ "$exe" = "$new" ] || [ "$exe" = "$old" ] || continue
+    [[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" =~ "--port $PORT " ]] && echo "$p"
+  done
+  return 0
+}
+
+stop_server() {
+  local pids i
+  pids=$(server_pids)
+  [ -z "$pids" ] && return 1
+  kill $pids
+  for i in $(seq 1 30); do [ -z "$(server_pids)" ] && break; sleep 1; done
+  [ -n "$(server_pids)" ] && kill -9 $(server_pids)
+  return 0
+}
+
+if [ "$MODE" = stop ]; then
+  if stop_server; then echo "Glimmer stopped"; else echo "Glimmer is not running on port $PORT"; fi
+  exit 0
+fi
+
+[ -x "$BIN/llama-server" ] || { echo "the llama-server for Glimmer is missing: $BIN/llama-server (see $OPT/VERSION)"; exit 1; }
+[ -r "$MODEL" ] || { echo "the model file is missing: $MODEL"; exit 1; }
+
+running=$(for p in $(server_pids); do tr '\0' ' ' < "/proc/$p/cmdline"; done)
+if [ -n "$running" ]; then
+  if [[ "$running" =~ "-c $CTX " ]]; then echo "Glimmer is already running on port $PORT (mode: $MODE)"; exit 0; fi
+  echo "Glimmer is already running with another context size than this mode ($MODE, -c $CTX)."
+  echo "Stop it first with: glimmer-stack --stop"
+  exit 1
+fi
+if ss -ltn 2>/dev/null | grep -q "127.0.0.1:$PORT "; then
+  echo "port $PORT is already in use by another model server."
+  echo "Stop it first: qwen-stack --stop (daily Qwen) or loyal-stack --stop (Loyal)"
+  exit 1
+fi
+
+# the graphics card: the one with the most memory
+card=""; best=0
+for d in /sys/class/drm/renderD*; do
+  v=$(timeout 2 cat "$d/device/mem_info_vram_total" 2>/dev/null || echo 0)
+  if [ "${v:-0}" -gt "$best" ]; then best=$v; card=$d; fi
+done
+vram_free() { echo $(( ($(cat "$card/device/mem_info_vram_total") - $(cat "$card/device/mem_info_vram_used")) / 1048576 )); }
+
+# what speeds up the writing: drafter (the drafter and n-gram drafting), ngram (n-gram drafting only), none
+DRAFT=drafter
+case "${GLIMMER_DRAFT:-}" in 0|off|none) DRAFT=none ;; ngram) DRAFT=ngram ;; esac
+[ "$OPT" = "$OLD_OPT" ] && DRAFT=none
+if [ "$DRAFT" = drafter ]; then
+  if [ "$NEED_DRAFTER" -eq 0 ]; then DRAFT=ngram
+  elif [ ! -r "$DRAFTER" ]; then echo "the drafter file is missing ($DRAFTER): starting without it"; DRAFT=ngram
+  fi
+fi
+
+if [ -n "$card" ]; then
+  free=$(vram_free)
+  if [ "$free" -lt "$NEED" ] && [ -z "${GLIMMER_FORCE:-}" ]; then
+    echo "VRAM: only $free MiB free; Glimmer $MODE needs $NEED to run at full speed."
+    [ "$MODE" = 128k ] && [ "$free" -ge 13620 ] && echo "The 64k mode fits: glimmer-stack --64k"
+    echo "Free some VRAM (close GPU-heavy apps) and try again, or start anyway with GLIMMER_FORCE=1."
+    exit 1
+  fi
+  if [ "$DRAFT" = drafter ] && [ "$free" -lt "$NEED_DRAFTER" ] && [ -z "${GLIMMER_FORCE:-}" ]; then
+    echo "VRAM: $free MiB free now; the drafter needs $NEED_DRAFTER, so this start goes without it (slower writing)"
+    DRAFT=ngram
+  else
+    need=$NEED; [ "$DRAFT" = drafter ] && need=$NEED_DRAFTER
+    echo "VRAM: $free MiB free now; Glimmer $MODE needs $need"
+  fi
+fi
+
+mkdir -p "$LOGDIR"
+[ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"   # the log of the start before this one
+
+server_pid=""
+start_server() {   # $1: drafter | ngram | none
+  local spec=()
+  case "$1" in
+    # -b 512 -ub 256 --spec-draft-n-ubatch 32 keep the working buffers small: ~450 MiB less VRAM than the
+    # defaults at the same speed (-ub 128 would save 60 more and read prompts 8% slower); the drafter's own
+    # KV cache is 8-bit like the main model's
+    drafter) spec=(--spec-type ngram-mod,draft-dflash2 -md "$DRAFTER" -ngld 99 --spec-draft-n-max 5
+                   -b 512 -ub 256 --spec-draft-n-ubatch 32 -ctkd q8_0 -ctvd q8_0) ;;
+    ngram)   spec=(--spec-type ngram-mod) ;;
+  esac
+  echo "starting llama-server (Glimmer, mode: $MODE, ctx $CTX, thinking: $EFFORT, drafting: $1)..."
+  nohup env LD_LIBRARY_PATH="$BIN" "$BIN/llama-server" \
+    -m "$MODEL" \
+    -dev Vulkan0 -ngl 99 -fa on \
+    -ctk q8_0 -ctv q8_0 \
+    -c "$CTX" -np 1 \
+    --jinja --reasoning-format deepseek --reasoning-effort "$EFFORT" \
+    --checkpoint-min-step 4096 \
+    --temp 1.0 --top-p 0.95 --top-k 64 \
+    "${spec[@]}" \
+    "${SLEEP_ARGS[@]}" \
+    --host 127.0.0.1 --port "$PORT" \
+    >> "$LOG" 2>&1 &
+  server_pid=$!
+  echo "  pid $server_pid  log: $LOG"
+
+  echo -n "waiting for llama-server"
+  local ready="" i
+  for i in $(seq 1 150); do
+    if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then ready=1; echo " ready"; break; fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo " llama-server died - last log lines:"
+      tail -n 20 "$LOG"
+      return 1
+    fi
+    echo -n "."; sleep 2
+  done
+  [ -n "$ready" ] || { echo " TIMEOUT - see $LOG"; stop_server || true; return 1; }
+}
+
+# start check: prompt speed in tok/s on a ~1,300-token prompt, best of two runs (the first one also warms up).
+# Healthy: ~900 and more. A server that did not fit in VRAM: a few hundred at most.
+probe() {
+  local body r s n best=0 i
+  body="{\"prompt\":\"$(printf 'The quick brown fox jumps over the lazy dog near the quiet river bank. %.0s' {1..80})\",\"n_predict\":4,\"cache_prompt\":false}"
+  for i in 1 2; do
+    r=$(curl -s -m 300 "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' -d "$body" || true)
+    s=$(sed -n 's/.*"prompt_per_second":\([0-9]\+\).*/\1/p' <<<"$r" | head -1)
+    n=$(sed -n 's/.*"prompt_n":\([0-9]\+\).*/\1/p' <<<"$r" | head -1)
+    if [ -n "$s" ] && [ "${n:-0}" -ge 300 ] && [ "$s" -gt "$best" ]; then best=$s; fi
+  done
+  echo "$best"
+}
+
+start_server "$DRAFT" || exit 1
+speed=$(probe)
+if [ "$DRAFT" = drafter ] && [ "$speed" -gt 0 ] && [ "$speed" -lt 400 ]; then
+  echo "start check: prompt speed $speed tok/s: the model and the drafter did not fit in VRAM together."
+  echo "Starting again without the drafter."
+  stop_server || true
+  sleep 3   # the graphics memory is handed back a moment after the process ends
+  DRAFT=ngram
+  start_server "$DRAFT" || exit 1
+  speed=$(probe)
+fi
+left="?"; [ -n "$card" ] && left=$(vram_free)
+if [ "$speed" -eq 0 ]; then
+  echo "start check: could not measure the prompt speed; carrying on ($left MiB VRAM free)"
+elif [ "$speed" -ge 400 ]; then
+  echo "start check: OK (prompt speed $speed tok/s, $left MiB VRAM free)"
+else
+  stop_server || true
+  echo "start check: prompt speed $speed tok/s: the model did not fit in VRAM. Server stopped."
+  echo "Free some VRAM (close GPU-heavy apps) and try again."
+  exit 1
+fi
+case "$DRAFT" in
+  drafter) echo "Glimmer is up on 127.0.0.1:$PORT (mode: $MODE, with the drafter)" ;;
+  ngram)   echo "Glimmer is up on 127.0.0.1:$PORT (mode: $MODE, n-gram drafting only)" ;;
+  *)       echo "Glimmer is up on 127.0.0.1:$PORT (mode: $MODE, no drafting)" ;;
+esac
