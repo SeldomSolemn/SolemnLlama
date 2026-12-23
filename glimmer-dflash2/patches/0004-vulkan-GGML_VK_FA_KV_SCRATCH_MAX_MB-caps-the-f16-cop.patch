@@ -1,0 +1,30 @@
+From cc5e0347d4b612fed79f828f4ad630af01d4d58e Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:01:35 -0600
+Subject: [PATCH 4/4] vulkan: GGML_VK_FA_KV_SCRATCH_MAX_MB caps the f16 copy of
+ a quantized KV cache
+
+Flash attention with a quantized KV cache converts the cache to f16 in a scratch buffer when it reads a prompt
+(64 or more tokens at once): 1 KiB per token of context, 112 MiB at 110,000 tokens with Muse Glimmer 1.5. With a
+cap below that the cache is read as stored. RX 9070 XT at 0: 110 MiB less VRAM, and a 102,000-token prompt is read
+at 706 tok/s instead of 914. Off unless the variable is set.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index ef9232404..03520fa64 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -11131,7 +11131,10 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint64_t v_scratch_offset = ROUNDUP_POW2(k_sz, ctx->device->properties.limits.minStorageBufferOffsetAlignment);
+     // K and V share one scratch buffer, so the sum must fit in one allocation
+     const uint64_t dequant_kv_sz = v_scratch_offset + v_sz;
+-    const uint64_t kv_scratch_limit = std::min<uint64_t>({ctx->device->max_buffer_size, ctx->device->max_memory_allocation_size, SIZE_MAX});
++    // GGML_VK_FA_KV_SCRATCH_MAX_MB caps the f16 copy of a quantized KV cache; above it the cache is read as stored
++    static const char * env_kv_scratch_max = getenv("GGML_VK_FA_KV_SCRATCH_MAX_MB");
++    const uint64_t kv_scratch_limit = std::min<uint64_t>({ctx->device->max_buffer_size, ctx->device->max_memory_allocation_size, SIZE_MAX,
++                                                          env_kv_scratch_max ? (uint64_t) atoll(env_kv_scratch_max) * 1024 * 1024 : SIZE_MAX});
+     const bool copy_dense_kv = kv_raw_strided && !kv_rows;
+     vk_pipeline & pack_k = kv_raw_strided ? ctx->device->pipeline_fa_kv_rows_copy : ctx->device->pipeline_dequant_transpose[k->type];
+     vk_pipeline & pack_v = kv_raw_strided ? ctx->device->pipeline_fa_kv_rows_copy : ctx->device->pipeline_dequant_transpose[v->type];

@@ -15,7 +15,7 @@ stop)
   [ -n "$(pids)" ] && kill -9 $(pids) 2>/dev/null; exit 0 ;;
 start)
   shift; name=$1; ctx=$2; shift 2
-  [ -n "$(pgrep -x llama-server || true)" ] && { echo "a llama-server is already running; refusing"; exit 1; }
+  [ -n "$(pids)" ] && { echo "a test server is already running on port $PORT; refusing"; exit 1; }
   BIN=${BIN:-$HOME/.local/opt/glimmer-llama/bin}; read -r KK KVV <<< "${KV:-q8_0 q8_0}"
   t0=$(date +%s.%N)
   nohup env LD_LIBRARY_PATH="$BIN" "$BIN/llama-server" -m "$MODEL" -dev Vulkan0 -ngl 99 -fa on -ctk "$KK" -ctv "$KVV" -c "$ctx" -np 1 \

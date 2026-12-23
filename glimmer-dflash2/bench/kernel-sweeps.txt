@@ -1,0 +1,390 @@
+Muse Glimmer 1.5 on an RX 9070 XT (RADV), llama.cpp 6a72ead81, 2026-12-22. Measurements that are not server rows.
+"base" is unpatched 6a72ead81, "dev" or "new" the patched build (some rows were measured on earlier states of it, as noted).
+
+== 1. Pass time by number of columns (bench/sweep.sh) ==
+One decode pass of N tokens after a 2,048-token prefix, 64K context, median of 7, ms. One line per run, in the order run.
+All lines are the patched tree as it was at that time, under the setting named by the tag:
+
+  default, default2   no setting. Up to the first "new" line this is the stock kernel selection (= base).
+  rows1..rows8        rows per workgroup for every K-quant and every column count (a tuning variable that is not in the patches)
+  large, large-rows4  the large workgroup variant (not in the patches)
+  q3rN, q4rN          N rows per workgroup for Q3_K only, or Q4_K only, at every column count
+  q3-1144, q3-1244    Q3_K rows by column count 1,1,4,4,4,4,4,4 or 1,2,4,4,4,4,4,4
+  q3-1244-q4-1224     the same with Q4_K rows 1,2,2,4,4,4,4,4
+  noreplay            GGML_VK_DISABLE_GRAPH_REPLAY=1 (command-buffer replay of upstream PR #34011 off)
+  nohmask             a timing experiment: the Q3_K kernel without its sign-mask unpack (wrong results, timing only, reverted)
+  stripN              first strip kernel, N rows per cluster, used for every Q3_K matrix
+  c8rN, c16rN         strip kernel with clusters of 8 or 16 invocations and N rows per cluster, for matrices of 8192 rows or more
+  c8r4-all            c8r4 for every Q3_K matrix
+  A                   strip (4 rows per cluster) from 3 columns for matrices of 8192 rows or more, 4 rows per workgroup for the
+                      other Q3_K matrices from 3 columns: what patch 0001 does
+  B, C, D             A with strip also at 1 and 2 columns / with 2 rows per cluster up to 3 columns / with clusters of 16
+  forcemmvq           GGML_VK_FORCE_MMVQ=1 (integer-dot kernel for every type, the Q6_K head included)
+  new                 patches 0001 and 0002 as defaults
+  q6-off, q6-2, q6-3  GGML_VK_MMVQ_Q6_K_MIN_COLS=0 (stock head kernel), 2, 3 (default 5)
+  auto, peak, standard   the card's power state: left alone, held at "peak", held at "standard"
+  final               the four patches as committed
+
+default N=1 23.99 | default N=2 24.93 | default N=3 27.31 | default N=4 30.28 | default N=5 28.65 | default N=6 30.55 | default N=7 32.95 | default N=8 35.33
+rows1 N=1 23.99 | rows1 N=2 25.02 | rows1 N=3 27.54 | rows1 N=4 30.29 | rows1 N=5 32.60 | rows1 N=6 37.53 | rows1 N=7 41.82 | rows1 N=8 46.40
+rows2 N=1 24.36 | rows2 N=2 24.91 | rows2 N=3 25.97 | rows2 N=4 27.50 | rows2 N=5 29.51 | rows2 N=6 32.01 | rows2 N=7 56.44 | rows2 N=8 42.59
+rows4 N=1 25.09 | rows4 N=2 26.34 | rows4 N=3 26.10 | rows4 N=4 27.07 | rows4 N=5 28.48 | rows4 N=6 30.36 | rows4 N=7 32.87 | rows4 N=8 35.29
+rows8 N=1 25.50 | rows8 N=2 26.67 | rows8 N=3 28.27 | rows8 N=4 30.96 | rows8 N=5 32.51 | rows8 N=6 38.07 | rows8 N=7 44.18 | rows8 N=8 44.56
+large N=1 24.91 | large N=2 26.38 | large N=3 29.55 | large N=4 33.34 | large N=5 31.79 | large N=6 34.89 | large N=7 38.05 | large N=8 40.94
+large-rows4 N=1 24.43 | large-rows4 N=2 25.61 | large-rows4 N=3 27.74 | large-rows4 N=4 29.74 | large-rows4 N=5 33.03 | large-rows4 N=6 35.89 | large-rows4 N=7 38.59 | large-rows4 N=8 41.48
+default2 N=1 23.97 | default2 N=2 24.94 | default2 N=3 27.31 | default2 N=4 30.31 | default2 N=5 28.94 | default2 N=6 30.44 | default2 N=7 32.87 | default2 N=8 35.36
+default N=1 23.97 | default N=2 24.94 | default N=3 27.39 | default N=4 30.08 | default N=5 28.45 | default N=6 30.49 | default N=7 32.98 | default N=8 35.28
+q3r1 N=1 23.98 | q3r1 N=2 24.98 | q3r1 N=3 26.83 | q3r1 N=4 30.26 | q3r1 N=5 31.83 | q3r1 N=6 36.45 | q3r1 N=7 39.56 | q3r1 N=8 43.35
+q3r2 N=1 24.28 | q3r2 N=2 25.04 | q3r2 N=3 26.19 | q3r2 N=4 28.15 | q3r2 N=5 29.90 | q3r2 N=6 32.56 | q3r2 N=7 35.33 | q3r2 N=8 38.11
+q3r4 N=1 24.27 | q3r4 N=2 25.21 | q3r4 N=3 25.99 | q3r4 N=4 27.21 | q3r4 N=5 28.16 | q3r4 N=6 30.36 | q3r4 N=7 31.79 | q3r4 N=8 35.43
+q4r1 N=1 23.97 | q4r1 N=2 24.94 | q4r1 N=3 26.87 | q4r1 N=4 29.49 | q4r1 N=5 28.89 | q4r1 N=6 31.14 | q4r1 N=7 34.00 | q4r1 N=8 37.68
+q4r2 N=1 24.05 | q4r2 N=2 24.85 | q4r2 N=3 26.55 | q4r2 N=4 29.80 | q4r2 N=5 28.53 | q4r2 N=6 29.73 | q4r2 N=7 33.54 | q4r2 N=8 35.55
+q4r4 N=1 24.73 | q4r4 N=2 26.02 | q4r4 N=3 26.83 | q4r4 N=4 29.92 | q4r4 N=5 28.64 | q4r4 N=6 30.44 | q4r4 N=7 32.50 | q4r4 N=8 34.25
+q4r8 N=1 24.23 | q4r8 N=2 25.09 | q4r8 N=3 27.17 | q4r8 N=4 31.08 | q4r8 N=5 30.18 | q4r8 N=6 33.88 | q4r8 N=7 39.73 | q4r8 N=8 38.80
+q3r8 N=1 25.98 | q3r8 N=2 27.19 | q3r8 N=3 28.46 | q3r8 N=4 29.61 | q3r8 N=5 31.47 | q3r8 N=6 34.70 | q3r8 N=7 36.83 | q3r8 N=8 40.87
+default N=1 23.98 | default N=2 24.90 | default N=3 27.01 | default N=4 30.18 | default N=5 28.22 | default N=6 30.40 | default N=7 31.84 | default N=8 35.35
+default N=1 23.97 | default N=2 24.93 | default N=3 30.73 | default N=4 31.05 | default N=5 35.04 | default N=6 33.79 | default N=7 35.60 | default N=8 35.33
+noreplay N=1 24.07 | noreplay N=2 25.00 | noreplay N=3 26.86 | noreplay N=4 30.33 | noreplay N=5 28.57 | noreplay N=6 29.71 | noreplay N=7 32.97 | noreplay N=8 34.28
+q3-1144 N=1 23.98 | q3-1144 N=2 24.93 | q3-1144 N=3 26.13 | q3-1144 N=4 27.17 | q3-1144 N=5 28.22 | q3-1144 N=6 30.50 | q3-1144 N=7 32.87 | q3-1144 N=8 35.34
+q3-1244 N=1 26.00 | q3-1244 N=2 26.41 | q3-1244 N=3 26.59 | q3-1244 N=4 27.37 | q3-1244 N=5 28.42 | q3-1244 N=6 29.66 | q3-1244 N=7 32.80 | q3-1244 N=8 35.29
+q3-1244-q4-1224 N=1 24.00 | q3-1244-q4-1224 N=2 24.93 | q3-1244-q4-1224 N=3 25.77 | q3-1244-q4-1224 N=4 27.14 | q3-1244-q4-1224 N=5 28.76 | q3-1244-q4-1224 N=6 29.77 | q3-1244-q4-1224 N=7 32.83 | q3-1244-q4-1224 N=8 34.45
+noreplay N=1 24.09 | noreplay N=2 25.06 | noreplay N=3 26.93 | noreplay N=4 30.38 | noreplay N=5 28.34 | noreplay N=6 30.56 | noreplay N=7 32.95 | noreplay N=8 34.91
+default N=1 23.99 | default N=2 24.95 | default N=3 29.58 | default N=4 30.10 | default N=5 28.54 | default N=6 33.64 | default N=7 32.82 | default N=8 35.20
+q3-1144 N=1 23.97 | q3-1144 N=2 26.89 | q3-1144 N=3 26.71 | q3-1144 N=4 27.47 | q3-1144 N=5 28.53 | q3-1144 N=6 30.46 | q3-1144 N=7 32.81 | q3-1144 N=8 34.38
+nohmask N=1 23.85 | nohmask N=4 28.40 | nohmask N=5 27.22 | nohmask N=6 28.89 | nohmask N=8 33.35
+nohmask N=1 23.85 | nohmask N=4 28.78 | nohmask N=5 27.43 | nohmask N=6 29.20 | nohmask N=8 33.71
+default N=1 23.97 | default N=2 24.89 | default N=3 26.84 | default N=4 29.69 | default N=5 28.18 | default N=6 29.79 | default N=7 32.24 | default N=8 34.89
+strip1 N=1 24.19 | strip1 N=2 25.01 | strip1 N=3 26.02 | strip1 N=4 27.71 | strip1 N=5 29.10 | strip1 N=6 31.99 | strip1 N=7 34.00 | strip1 N=8 37.48
+strip2 N=1 24.46 | strip2 N=2 25.10 | strip2 N=3 26.23 | strip2 N=4 26.80 | strip2 N=5 28.26 | strip2 N=6 29.82 | strip2 N=7 30.85 | strip2 N=8 33.31
+strip3 N=1 24.56 | strip3 N=2 25.32 | strip3 N=3 26.07 | strip3 N=4 27.59 | strip3 N=5 28.96 | strip3 N=6 29.55 | strip3 N=7 31.27 | strip3 N=8 34.51
+strip4 N=1 25.07 | strip4 N=2 25.78 | strip4 N=3 26.97 | strip4 N=4 28.54 | strip4 N=5 28.05 | strip4 N=6 29.84 | strip4 N=7 31.78 | strip4 N=8 33.63
+default N=1 24.21 | default N=2 25.01 | default N=3 27.10 | default N=4 30.20 | default N=5 28.68 | default N=6 30.47 | default N=7 32.93 | default N=8 35.32
+strip1 N=1 24.18 | strip1 N=2 25.02 | strip1 N=3 26.03 | strip1 N=4 27.80 | strip1 N=5 29.10 | strip1 N=6 32.29 | strip1 N=7 34.06 | strip1 N=8 37.59
+default N=4 29.43 | default N=5 28.25 | default N=6 29.89 | default N=7 31.90 | default N=8 34.80
+c8r4 N=4 27.21 | c8r4 N=5 27.32 | c8r4 N=6 28.65 | c8r4 N=7 31.10 | c8r4 N=8 32.76
+c8r2 N=4 27.00 | c8r2 N=5 27.91 | c8r2 N=6 29.30 | c8r2 N=7 31.03 | c8r2 N=8 32.76
+c16r4 N=4 27.45 | c16r4 N=5 27.41 | c16r4 N=6 28.49 | c16r4 N=7 30.60 | c16r4 N=8 32.56
+c16r2 N=4 26.78 | c16r2 N=5 27.30 | c16r2 N=6 29.20 | c16r2 N=7 31.30 | c16r2 N=8 33.06
+c8r4-all N=4 28.50 | c8r4-all N=5 28.09 | c8r4-all N=6 29.75 | c8r4-all N=7 31.97 | c8r4-all N=8 33.55
+default N=4 29.45 | default N=5 28.35 | default N=6 30.15 | default N=7 31.91 | default N=8 35.29
+c8r4 N=4 27.22 | c8r4 N=5 27.36 | c8r4 N=6 28.54 | c8r4 N=7 31.18 | c8r4 N=8 32.94
+default N=1 23.98 | default N=2 24.92 | default N=3 26.82 | default N=4 29.97 | default N=5 28.41 | default N=6 29.67 | default N=7 32.78 | default N=8 35.30
+A N=1 23.99 | A N=2 24.89 | A N=3 25.99 | A N=4 27.06 | A N=5 27.40 | A N=6 28.61 | A N=7 31.26 | A N=8 32.92
+B N=1 24.57 | B N=2 25.17 | B N=3 26.00 | B N=4 27.18 | B N=5 27.36 | B N=6 28.87 | B N=7 31.13 | B N=8 38.49
+C N=1 24.36 | C N=2 25.05 | C N=3 26.20 | C N=4 27.04 | C N=5 27.34 | C N=6 28.83 | C N=7 30.96 | C N=8 33.08
+D N=1 24.22 | D N=2 25.11 | D N=3 25.79 | D N=4 26.94 | D N=5 27.14 | D N=6 32.85 | D N=7 44.85 | D N=8 38.52
+default N=1 23.97 | default N=2 24.90 | default N=3 27.06 | default N=4 30.07 | default N=5 28.52 | default N=6 29.96 | default N=7 32.44 | default N=8 35.42
+A N=1 23.96 | A N=2 24.89 | A N=3 26.02 | A N=4 27.21 | A N=5 27.77 | A N=6 28.75 | A N=7 31.16 | A N=8 32.58
+B N=1 24.58 | B N=2 25.19 | B N=3 26.01 | B N=4 27.56 | B N=5 27.43 | B N=6 28.60 | B N=7 30.94 | B N=8 32.58
+forcemmvq N=1 24.02 | forcemmvq N=5 28.14 | forcemmvq N=6 29.31 | forcemmvq N=8 33.98
+new N=1 23.97 | new N=2 24.91 | new N=3 25.98 | new N=4 27.14 | new N=5 27.20 | new N=6 28.47 | new N=7 30.41 | new N=8 31.63
+q6-2 N=1 23.97 | q6-2 N=2 24.91 | q6-2 N=3 25.99 | q6-2 N=4 27.03 | q6-2 N=5 27.17 | q6-2 N=6 28.41 | q6-2 N=7 30.20 | q6-2 N=8 31.48
+q6-off N=1 23.97 | q6-off N=2 24.92 | q6-off N=3 25.99 | q6-off N=4 27.14 | q6-off N=5 27.26 | q6-off N=6 28.63 | q6-off N=7 31.17 | q6-off N=8 33.01
+new N=1 23.98 | new N=2 25.01 | new N=3 26.09 | new N=4 27.11 | new N=5 27.12 | new N=6 28.43 | new N=7 30.16 | new N=8 31.65
+q6-2 N=1 23.99 | q6-2 N=2 24.91 | q6-2 N=3 26.05 | q6-2 N=4 27.12 | q6-2 N=5 27.20 | q6-2 N=6 28.33 | q6-2 N=7 30.15 | q6-2 N=8 31.40
+q6-3 N=1 23.97 | q6-3 N=2 24.98 | q6-3 N=3 26.07 | q6-3 N=4 27.01 | q6-3 N=5 27.12 | q6-3 N=6 28.37 | q6-3 N=7 30.16 | q6-3 N=8 31.40
+auto N=1 24.05 | auto N=2 25.09 | auto N=4 27.00 | auto N=6 34.21 | auto N=8 33.93
+peak N=1 25.02 | peak N=2 26.94 | peak N=4 28.42 | peak N=6 30.52 | peak N=8 33.51
+auto N=1 23.98 | auto N=2 24.99 | auto N=4 27.12 | auto N=6 28.42 | auto N=8 32.24
+peak N=1 25.03 | peak N=2 26.94 | peak N=4 28.50 | peak N=6 30.49 | peak N=8 33.58
+standard N=1 91.13 | standard N=2 91.80 | standard N=4 97.23 | standard N=6 98.86 | standard N=8 105.52
+final N=1 24.00 | final N=2 24.96 | final N=3 26.00 | final N=4 27.07 | final N=5 27.17 | final N=6 28.42 | final N=7 30.24 | final N=8 31.72
+
+base and upstream master (1e7cca681), same measurement, from the first comparison of the day:
+  base    N=1 24.0 | N=2 24.9 | N=3 26.9 | N=4 30.0 | N=5 28.45 | N=6 29.8 | N=7 32.6 | N=8 35.35 | N=9 56-58 | N=33..64 93-96
+  master  equal to base within 0.3 ms at every N
+
+== 2. Per-operation times with the Vulkan perf logger (bench/sweepperf.sh), microseconds per operation ==
+Not reliable between neighbouring operations: time moves from one operation to the next, and the logger adds 1-3 ms to a pass.
+
+-- sweepperf1.txt
+default        q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   94.1         127.8         154.1          25.2          28.2          33.7           1.2           3.9        1844.6           8.0           4.7     25.28
+  N=2                   98.0         132.1         156.5          26.3          31.4          33.8           1.2           4.2        1912.9           8.0           4.8     26.26
+  N=3                  110.0         136.0         168.5          29.9          35.1          35.4           1.0           5.1        1975.4           8.4           5.4     28.39
+  N=4                  131.3         140.3         166.6          34.2          42.6          37.1           0.9           6.1        2034.2           8.7           6.7     31.83
+  N=5                  121.7         147.0         177.7          18.7          42.6          38.9          11.0           5.4        2186.9          17.3           6.9     32.11
+  N=6                  130.8         152.4         190.9          32.3          47.8          40.2           7.0          10.2        2560.4          12.6           7.3     34.39
+  N=7                  141.0         152.7         187.8          46.6          51.4          40.8           2.0          14.7        3040.3           9.1           7.2     36.50
+  N=8                  154.7         158.1         204.9          50.4          59.3          41.9           4.7          15.8        3665.2          10.4           8.5     39.94
+rows1          q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   94.2         127.6         153.7          25.2          28.1          33.5           1.2           3.8        1847.1           7.8           4.7     25.26
+  N=2                   97.5         132.0         157.3          26.2          31.2          33.7           1.2           4.2        1911.8           8.1           4.8     26.18
+  N=3                  106.9         135.7         163.5          28.9          33.7          34.9           1.1           4.8        1976.7           8.1           5.3     27.82
+  N=4                  123.5         140.0         164.0          32.3          39.8          36.2           1.0           5.8        2019.8           8.4           6.5     30.54
+  N=5                  140.0         139.4         169.1          36.1          43.9          37.6           0.9           7.0        2133.8           8.5           6.5     32.95
+  N=6                  172.0         154.2         175.4          44.4          55.3          41.3           1.2           7.7        2494.1           8.9           6.9     38.84
+  N=7                  183.2         167.7         179.5          46.7          57.6          44.1           1.4           8.7        2865.7           8.8           7.1     41.51
+  N=8                  205.5         190.9         201.5          51.8          66.1          49.3           1.5          10.5        3355.6           8.9           6.9     46.62
+rows2          q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   95.3         128.3         154.5          22.5          27.1          33.9           1.2           4.2        1850.1          10.0           4.7     25.51
+  N=2                   97.7         128.9         155.7          24.7          29.4          34.2           1.2           5.0        1913.3           9.7           4.8     26.14
+  N=3                  105.1         131.7         158.2          27.1          33.4          36.0           1.1           6.0        1977.0          10.2           5.4     27.67
+  N=4                  114.1         134.8         162.5          30.6          39.7          36.3           1.2           8.1        2030.3          10.5           6.6     29.52
+  N=5                  129.8         140.9         170.0          37.0          45.2          38.4           2.2          10.2        2176.3          10.4           7.0     32.68
+  N=6                  142.4         143.5         174.1          43.8          51.0          39.6           2.9          12.8        2510.0           9.1           6.9     35.22
+  N=7                  149.9         157.6         188.4          46.9          54.0          40.8           2.5          14.1        2824.5          10.1           7.3     37.58
+  N=8                  158.0         156.3         192.5          55.7          64.4          42.3           2.6          16.0        3264.5           8.8           6.7     39.84
+rows3          q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   98.5         140.4         178.1           7.5          28.4          36.2           8.6           1.9        1849.2          17.0           4.8     26.98
+  N=2                  101.2         143.1         174.2           7.7          32.9          38.7          10.9           2.2        1916.1          17.7           4.9     27.99
+  N=3                  107.3         146.8         172.5          10.7          36.3          37.8          14.0           3.7        1975.8          18.9           5.4     29.52
+  N=4                  167.5         171.1         193.0          61.1          65.7          46.4           4.2          17.1        2448.8          12.0           8.5     42.40
+  N=5                  173.5         183.6         197.2          64.5          67.2          50.6           4.6          18.9        3054.0          11.4           8.4     44.72
+  N=6                  176.0         190.1         212.4          67.3          73.2          51.2           4.4          21.2        3232.3          10.8           7.9     45.93
+  N=7                  172.3         196.9         217.4          73.8          76.8          53.1           5.2          22.6        3606.8          10.1           7.9     46.80
+  N=8                  254.9         283.8         304.1         102.8         111.3          73.0           4.9          32.3        5846.8          13.7           8.9     68.04
+rows4          q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   97.5         138.8         171.6           7.3          22.9          36.2           8.6           1.7        1848.0          16.8           4.7     26.67
+  N=2                  101.6         149.3         166.0           8.7          25.0          38.3          10.0           2.0        1914.7          17.6           4.8     28.25
+  N=3                  104.4         135.1         163.5           7.3          33.7          36.3          10.8           1.7        1977.9          18.5           5.4     27.98
+  N=4                  112.0         142.7         173.8          10.6          39.4          38.5          12.8           3.4        2041.4          18.9           7.2     30.26
+  N=5                  120.3         145.9         175.4          15.8          41.5          38.6          11.4           4.9        2165.4          18.1           6.9     31.73
+  N=6                  132.4         154.2         191.3          41.1          49.1          40.6           2.8          12.8        2598.3           9.5           7.0     34.77
+  N=7                  146.1         152.5         188.0          47.2          53.3          41.5           3.3          14.6        3223.0           9.5           7.5     37.53
+  N=8                  154.4         158.6         200.5          53.1          59.1          41.8           3.1          16.5        3619.0           9.4           8.3     39.83
+rows6          q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=1                   99.1         134.6         156.2          10.6          21.0          35.2          23.3           4.4        1841.4          20.9           4.9     28.60
+  N=2                  100.9         140.8         165.3          11.0          26.1          36.9          27.5           4.9        1913.6          23.6           4.9     30.26
+  N=3                  162.9         184.8         210.9          92.6          77.9          49.9           5.9          30.4        2200.3          13.6           7.4     46.03
+  N=4                  177.0         195.5         222.7         103.4          91.0          52.7           7.7          33.2        2810.0          13.6           9.1     50.36
+  N=5                  191.5         204.9         237.9         113.4          96.5          56.9           7.7          39.2        3681.2          13.7           8.5     54.55
+  N=6                  190.5         216.3         252.2         114.1         102.1          57.8           7.8          41.0        3646.4          12.3           8.8     55.15
+  N=7                  174.7         249.8         303.4         118.6          98.2          60.7           6.5          38.0        3859.9          10.4           8.1     54.98
+  N=8                  164.1         229.2         264.5         111.7          98.2          56.8           5.6          39.3        3900.2           9.6           8.7     52.05
+
+-- sweepperf-strip.txt
+default        q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=4                  123.4         139.5         164.2          33.5          39.3          36.2           1.0           5.4        2021.7           7.4           5.7     30.32
+  N=5                  114.6         142.8         172.8          37.7          39.1          37.6           1.1           9.4        2076.2           7.7           4.9     30.13
+  N=6                  126.9         150.2         186.0          41.6          46.5          39.8           0.9          12.3        2522.0           8.4           6.7     33.38
+  N=7                  136.1         151.8         186.1          46.1          49.4          40.2           1.4          13.8        2931.4           8.7           7.1     35.45
+  N=8                  144.7         159.5         200.6          51.4          54.3          40.6           3.1          15.7        3387.8           8.8           7.7     37.94
+strip2         q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=4                  107.9         138.7         162.5          40.8          33.0          36.0           2.6           5.0        2018.7           7.3           5.4     28.89
+  N=5                  117.6         141.1         173.1          57.5          40.4          38.0           2.6           8.1        2088.5           7.7           5.4     31.83
+  N=6                  126.3         148.1         187.8          63.1          50.2          39.3           2.7          10.2        2449.4           8.0           7.2     34.44
+  N=7                  124.7         149.9         183.2          63.3          50.0          39.8           3.2          11.4        2932.1           8.5           7.5     35.15
+  N=8                  132.9         161.0         193.8          71.1          56.1          40.2           3.4          15.3        3340.6           8.6           8.2     37.94
+strip4         q3 19968x6656 q4 6656x19968 q5 6656x19968  q3 4096x6656   q3+sig 4096  q4 6656x4096        q3 256        q4 256       q6 head       rms+mul            FA   total ms
+  N=4                  110.0         138.6         162.3          75.9          35.3          36.0           2.7           4.9        2022.0           7.3           5.8     32.08
+  N=5                  104.3         140.6         173.6          63.8          42.6          37.5           2.5           8.1        2082.5           7.6           5.1     30.99
+  N=6                  112.8         146.5         184.0          76.3          52.7          39.2           2.6          11.2        2410.9           7.9           6.8     34.09
+  N=7                  123.8         150.5         181.9          89.1          61.2          39.3           2.6          12.9        2797.9           8.0           7.4     37.01
+  N=8                  125.8         162.0         194.9          93.7          67.1          39.6           2.9          13.8        3250.2           8.1           6.9     38.91
+
+== 3. Strip kernel against the stock kernel on the same Q3_K matrix (bench/kcmp.sh) ==
+One MUL_MAT of a random Q3_K matrix (m rows, k columns) with n activation columns on Vulkan0. "strip vs base": patched build
+against unpatched. "default(new) vs base": patched build with GGML_VK_Q3K_STRIP off against unpatched.
+The shapes 8229x256, 9000x4096 and 8192x19968 of the script were not run (stopped to free the GPU for the other session).
+
+m=19968 k= 6656 n=3  rms    4.064  strip vs base: max |d| 3.34e-06 (8.2e-07 of rms)   default(new) vs base: identical
+m=19968 k= 6656 n=4  rms    4.069  strip vs base: max |d| 3.81e-06 (9.4e-07 of rms)   default(new) vs base: identical
+m=19968 k= 6656 n=5  rms    4.070  strip vs base: max |d| 3.81e-06 (9.4e-07 of rms)   default(new) vs base: identical
+m=19968 k= 6656 n=6  rms    4.075  strip vs base: max |d| 3.81e-06 (9.4e-07 of rms)   default(new) vs base: identical
+m=19968 k= 6656 n=7  rms    4.074  strip vs base: max |d| 3.81e-06 (9.4e-07 of rms)   default(new) vs base: identical
+m=19968 k= 6656 n=8  rms    4.065  strip vs base: max |d| 3.81e-06 (9.4e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=3  rms    4.136  strip vs base: max |d| 2.86e-06 (6.9e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=4  rms    4.120  strip vs base: max |d| 3.34e-06 (8.1e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=5  rms    4.098  strip vs base: max |d| 3.34e-06 (8.1e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=6  rms    4.107  strip vs base: max |d| 3.81e-06 (9.3e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=7  rms    4.113  strip vs base: max |d| 3.81e-06 (9.3e-07 of rms)   default(new) vs base: identical
+m= 8192 k= 6656 n=8  rms    4.103  strip vs base: max |d| 3.81e-06 (9.3e-07 of rms)   default(new) vs base: identical
+m= 8200 k= 6656 n=3  rms    4.113  strip vs base: max |d| 3.81e-06 (9.3e-07 of rms)   default(new) vs base: identical
+m= 8200 k= 6656 n=4  rms    4.126  strip vs base: max |d| 3.81e-06 (9.2e-07 of rms)   default(new) vs base: identical
+m= 8200 k= 6656 n=5  rms    4.116  strip vs base: max |d| 3.81e-06 (9.3e-07 of rms)   default(new) vs base: identical
+m= 8200 k= 6656 n=6  rms    4.142  strip vs base: max |d| 3.81e-06 (9.2e-07 of rms)   default(new) vs base: identical
+
+== 4. Logits, patched against unpatched (bench/q1.sh, bench/logitcmp.py) ==
+The same N tokens decoded in one pass on both builds; all 202,048 logits of every position compared.
+
+## logits, new build against base, 2048 tokens of context
+N= 1  identical True   max |d| 0.00000  mean |d| 0.000000  logit range -16.9..17.4  top token same 1/1  max KL 0.00e+00
+N= 2  identical True   max |d| 0.00000  mean |d| 0.000000  logit range -18.0..17.5  top token same 2/2  max KL 0.00e+00
+N= 3  identical False  max |d| 0.30105  mean |d| 0.040595  logit range -18.0..17.5  top token same 3/3  max KL 1.99e-04
+N= 4  identical False  max |d| 0.41759  mean |d| 0.051175  logit range -18.0..17.5  top token same 4/4  max KL 3.04e-04
+N= 5  identical False  max |d| 0.42860  mean |d| 0.051005  logit range -18.3..17.5  top token same 5/5  max KL 1.79e-03
+N= 6  identical False  max |d| 0.38845  mean |d| 0.043707  logit range -18.3..17.5  top token same 6/6  max KL 5.05e-04
+N= 7  identical False  max |d| 0.38845  mean |d| 0.043271  logit range -18.3..17.7  top token same 7/7  max KL 5.05e-04
+N= 8  identical False  max |d| 0.46371  mean |d| 0.048839  logit range -18.3..18.6  top token same 8/8  max KL 2.10e-03
+## logits, new build against base, 300 tokens of context
+N= 1  identical True   max |d| 0.00000  mean |d| 0.000000  logit range -15.8..18.1  top token same 1/1  max KL 0.00e+00
+N= 2  identical True   max |d| 0.00000  mean |d| 0.000000  logit range -17.5..18.4  top token same 2/2  max KL 0.00e+00
+N= 3  identical False  max |d| 0.46042  mean |d| 0.054347  logit range -17.5..18.9  top token same 3/3  max KL 7.74e-04
+N= 4  identical False  max |d| 0.46042  mean |d| 0.054340  logit range -17.5..19.2  top token same 4/4  max KL 7.74e-04
+N= 5  identical False  max |d| 0.45720  mean |d| 0.055332  logit range -17.5..19.2  top token same 5/5  max KL 8.00e-04
+N= 6  identical False  max |d| 0.45720  mean |d| 0.053946  logit range -18.0..19.2  top token same 6/6  max KL 8.00e-04
+N= 7  identical False  max |d| 0.45720  mean |d| 0.054820  logit range -18.0..19.2  top token same 7/7  max KL 8.00e-04
+N= 8  identical False  max |d| 0.45720  mean |d| 0.052409  logit range -18.0..19.2  top token same 8/8  max KL 8.00e-04
+perplexity base  -b 256: 0.21.443.818 I Final estimate: PPL = 2.3058 +/- 0.04852
+perplexity dev  -b 256: 0.21.410.550 I Final estimate: PPL = 2.3058 +/- 0.04852
+perplexity base  -b 6: 1.35.540.178 I Final estimate: PPL = 2.3024 +/- 0.04834
+perplexity dev  -b 6: 3.24.684.762 I Final estimate: PPL = 2.3032 +/- 0.04840
+
+Scale, unpatched build only: the same 8 positions decoded 8 at a time (matrix-vector kernels) and 16 at a time
+(matrix-matrix kernels): mean |d| 0.049, max |d| 0.40, max KL 5.6e-03.
+The output head change alone (patched build, GGML_VK_MMVQ_Q6_K_MIN_COLS=0 against default): mean |d| 0.007, max |d| 0.06,
+max KL 6e-05.
+
+== 5. Perplexity (llama-perplexity -c 256, 64 chunks, -b as given) ==
+
+perplexity base  -b 4: 2.33.431.621 I Final estimate: PPL = 2.3024 +/- 0.04834
+perplexity dev  -b 4: 2.02.552.413 I Final estimate: PPL = 2.3030 +/- 0.04840
+perplexity base  -b 8: 1.15.062.540 I Final estimate: PPL = 2.3024 +/- 0.04834
+perplexity dev  -b 8: 1.13.920.593 I Final estimate: PPL = 2.3032 +/- 0.04840
+perplexity base  -b 6: 1.35.540.178 I Final estimate: PPL = 2.3024 +/- 0.04834
+perplexity dev  -b 6: 3.24.684.762 I Final estimate: PPL = 2.3032 +/- 0.04840
+
+== 6. Backend operator tests (test-backend-ops, Vulkan0 against CPU) ==
+Patched build, -o MUL_MAT (with the strip kernel in use): 3057/3057 passed.
+Patched build, full suite: 27734/27736 passed. Failed:
+[ADD] ERR = 0.006376260 > 0.005000000   MUL_MAT_FUSION(type=f8_e4m3,glu_op=2,m=2,n=32,k=256,use_id=0,n_mats=16,n_used=8,b=0,with_bias=0,with_gate=1,with_lane_scale=1,batch_dims=[1,1],skip=0): FAIL
+[SWIGLU] NaN at index 172 (Vulkan0=-nan CPU=0.010681)   MUL_MAT_ID_SHARED(type=q4_K,n=1,skip=0,type_dst=bf16): FAIL
+  Backend Vulkan0: FAIL
+The two groups with a failure, run again on both builds:
+== base MUL_MAT_FUSION:   2089/2089 tests passed 
+== base MUL_MAT_ID_SHARED: [SWIGLU] NaN at index 168 (Vulkan0=-nan CPU=54.000000)   MUL_MAT_ID_SHARED(type=q4_K,n=1,skip=0,type_dst=bf16): FAIL   24/25 tests passed 
+== dev MUL_MAT_FUSION:   2089/2089 tests passed 
+== dev MUL_MAT_ID_SHARED: [SWIGLU] NaN at index 224 (Vulkan0=nan CPU=-0.197266)   MUL_MAT_ID_SHARED(type=q4_K,n=1,skip=0,type_dst=bf16): FAIL   24/25 tests passed 
+The unpatched build's full suite was not run to the end (15 minutes of the GPU, stopped for the other session).
+
+== 7. Temperature 0 texts and function checks (bench/q2.sh) ==
+
+== Q-new-draft  (before: GPU busy 0%, VRAM in use 1146 MiB)
+new-draft            prose     362 tokens at   62.1 tok/s, drafted 680, accepted 225
+new-draft            reason    500 tokens at   87.4 tok/s, drafted 773, accepted 354
+new-draft            list      500 tokens at   60.6 tok/s, drafted 1112, accepted 275
+new-draft            code      275 tokens at  110.5 tok/s, drafted 320, accepted 210
+new-draft            explain   394 tokens at   76.3 tok/s, drafted 675, accepted 258
+new-draft            edit      500 tokens at  199.2 tok/s, drafted 583, accepted 459
+pass  thinking levels are low/medium/high/xhigh  [['low', 'medium', 'high', 'xhigh']]
+pass  levels refused are minimal and max  [['minimal', 'max']]
+pass  not streamed: thinking and answer both present  [316/56 chars]
+pass  not streamed: no markup left in either
+pass  not streamed: the answer is right (3 hours 10 minutes)  [The train is actually moving for 3 hours and 10 minutes.]
+      speed 114.7 tok/s, drafted 189, accepted 93
+pass  streamed: thinking first, then the answer, each in one run  [r>c]
+pass  streamed: no markup left in either
+pass  streamed: the answer is right  [The train is actually moving for 3 hours and 10 minutes.]
+pass  tool call: run_code is called, finish_reason tool_calls  [[{"type": "function", "function": {"name": "run_code", "arguments": "{\"code\":\"total = sum(i*i for i in range(1, 101))\\nprint(total)\"}"}, "id": "hRftflkVUfo5lYTAeUVOxdb15gLrNcel"}]]
+pass  tool call: arguments are valid JSON with the code  [{'code': 'total = sum(i*i for i in range(1, 101))\nprint(total)'}]
+pass  tool call: no markup left in thinking or text
+pass  after the tool result: the answer uses it (338350)  [The sum of the squares of the numbers 1 to 100 is:
+
+**338350**]
+pass  after the tool result: no markup left
+pass  after the tool result: the cache is reused  [read 114 of 867]
+pass  follow-up turn: the cache is reused  [read 52 of 914]
+pass  follow-up turn: answers (581.68) with no markup  [The square root of 338350 is approximately **581.68**]
+pass  level "max" is refused with 400  [{'http_error': 400, 'body': '{"error":{"code":400,"message":"reasoning_effort \\"max\\" is not suppo]
+pass  xhigh thinks longer than low  [low 332 chars, xhigh 1847 chars]
+
+ALL PASS
+ngram-mod: #calls(b,g,a) =   13   1154     16, #gen drafts =     16, #acc drafts =    15, #gen tokens =    986, #acc tokens =   510, #mean acc len = 32.88, #acc rate/pos = (0.938, 0.938, 0.875, 0.812, 0.688, 0.625, 0.625, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0.562, 0
+draft-dflash2: #calls(b,g,a) =   13   1138   1138, #gen drafts =   1138, #acc drafts =   854, #gen tokens =   5684, #acc tokens =  2431, #mean acc len = 3.14, #acc rate/pos = (0.750, 0.527, 0.373, 0.275, 0.211), dur(b,g,a) = 0.010, 7416.959, 0.095 ms
+== Q-new-nodraft  (before: GPU busy 0%, VRAM in use 1146 MiB)
+new-nodraft          prose     287 tokens at   39.8 tok/s, drafted 0, accepted 0
+new-nodraft          reason    500 tokens at   40.1 tok/s, drafted 0, accepted 0
+new-nodraft          list      500 tokens at   40.1 tok/s, drafted 0, accepted 0
+new-nodraft          code      275 tokens at   40.2 tok/s, drafted 0, accepted 0
+new-nodraft          explain   360 tokens at   39.9 tok/s, drafted 0, accepted 0
+new-nodraft          edit      500 tokens at   39.9 tok/s, drafted 0, accepted 0
+== Q-base-draft  (before: GPU busy 0%, VRAM in use 1146 MiB)
+base-draft           prose     296 tokens at   61.4 tok/s, drafted 520, accepted 191
+base-draft           reason    500 tokens at   82.7 tok/s, drafted 775, accepted 354
+base-draft           list      500 tokens at   57.9 tok/s, drafted 1092, accepted 280
+base-draft           code      273 tokens at  102.5 tok/s, drafted 325, accepted 207
+base-draft           explain   331 tokens at   66.0 tok/s, drafted 620, accepted 206
+base-draft           edit      500 tokens at  174.4 tok/s, drafted 565, accepted 449
+pass  thinking levels are low/medium/high/xhigh  [['low', 'medium', 'high', 'xhigh']]
+pass  levels refused are minimal and max  [['minimal', 'max']]
+pass  not streamed: thinking and answer both present  [316/56 chars]
+pass  not streamed: no markup left in either
+pass  not streamed: the answer is right (3 hours 10 minutes)  [The train is actually moving for 3 hours and 10 minutes.]
+      speed 108.5 tok/s, drafted 189, accepted 93
+pass  streamed: thinking first, then the answer, each in one run  [r>c]
+pass  streamed: no markup left in either
+pass  streamed: the answer is right  [The train is actually moving for 3 hours and 10 minutes.]
+pass  tool call: run_code is called, finish_reason tool_calls  [[{"type": "function", "function": {"name": "run_code", "arguments": "{\"code\":\"total = sum(i*i for i in range(1, 101))\\nprint(total)\"}"}, "id": "aJubQJNg6nVXyzCZRD5qD0PvPvhmdUju"}]]
+pass  tool call: arguments are valid JSON with the code  [{'code': 'total = sum(i*i for i in range(1, 101))\nprint(total)'}]
+pass  tool call: no markup left in thinking or text
+pass  after the tool result: the answer uses it (338350)  [The sum of the squares of the numbers 1 to 100 is:
+
+**338350**]
+pass  after the tool result: no markup left
+pass  after the tool result: the cache is reused  [read 114 of 867]
+pass  follow-up turn: the cache is reused  [read 52 of 914]
+pass  follow-up turn: answers (581.68) with no markup  [The square root of 338,350 to two decimal places is approximately:
+
+**581.68**]
+pass  level "max" is refused with 400  [{'http_error': 400, 'body': '{"error":{"code":400,"message":"reasoning_effort \\"max\\" is not suppo]
+pass  xhigh thinks longer than low  [low 322 chars, xhigh 2050 chars]
+
+ALL PASS
+ngram-mod: #calls(b,g,a) =   13   1158     15, #gen drafts =     15, #acc drafts =    13, #gen tokens =    913, #acc tokens =   466, #mean acc len = 32.07, #acc rate/pos = (0.867, 0.800, 0.733, 0.667, 0.600, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0.533, 0
+draft-dflash2: #calls(b,g,a) =   13   1143   1143, #gen drafts =   1143, #acc drafts =   853, #gen tokens =   5711, #acc tokens =  2434, #mean acc len = 3.13, #acc rate/pos = (0.746, 0.521, 0.366, 0.281, 0.216), dur(b,g,a) = 0.009, 7836.306, 0.125 ms
+== Q-base-nodraft  (before: GPU busy 0%, VRAM in use 1146 MiB)
+base-nodraft         prose     296 tokens at   39.9 tok/s, drafted 0, accepted 0
+base-nodraft         reason    500 tokens at   40.2 tok/s, drafted 0, accepted 0
+base-nodraft         list      500 tokens at   40.2 tok/s, drafted 0, accepted 0
+base-nodraft         code      273 tokens at   40.2 tok/s, drafted 0, accepted 0
+base-nodraft         explain   288 tokens at   39.9 tok/s, drafted 0, accepted 0
+base-nodraft         edit      500 tokens at   39.9 tok/s, drafted 0, accepted 0
+== Q-new-128k  (before: GPU busy 0%, VRAM in use 1146 MiB)
+pass  thinking levels are low/medium/high/xhigh  [['low', 'medium', 'high', 'xhigh']]
+pass  levels refused are minimal and max  [['minimal', 'max']]
+pass  not streamed: thinking and answer both present  [316/56 chars]
+pass  not streamed: no markup left in either
+pass  not streamed: the answer is right (3 hours 10 minutes)  [The train is actually moving for 3 hours and 10 minutes.]
+      speed 62.0 tok/s, drafted 189, accepted 93
+pass  streamed: thinking first, then the answer, each in one run  [r>c]
+pass  streamed: no markup left in either
+pass  streamed: the answer is right  [The train is actually moving for 3 hours and 10 minutes.]
+pass  tool call: run_code is called, finish_reason tool_calls  [[{"type": "function", "function": {"name": "run_code", "arguments": "{\"code\":\"total = sum(i*i for i in range(1, 101))\\nprint(total)\"}"}, "id": "dJ5KBskEHPtcN78CEKujiV6v36AjgOUT"}]]
+pass  tool call: arguments are valid JSON with the code  [{'code': 'total = sum(i*i for i in range(1, 101))\nprint(total)'}]
+pass  tool call: no markup left in thinking or text
+pass  after the tool result: the answer uses it (338350)  [The sum of the squares of the numbers 1 to 100 is:
+
+**338350**]
+pass  after the tool result: no markup left
+pass  after the tool result: the cache is reused  [read 114 of 867]
+pass  follow-up turn: the cache is reused  [read 52 of 914]
+pass  follow-up turn: answers (581.68) with no markup  [The square root of 338350 is approximately **581.68**]
+pass  level "max" is refused with 400  [{'http_error': 400, 'body': '{"error":{"code":400,"message":"reasoning_effort \\"max\\" is not suppo]
+pass  xhigh thinks longer than low  [low 345 chars, xhigh 1847 chars]
+
+ALL PASS
+ngram-mod: #calls(b,g,a) =    7    406      8, #gen drafts =      8, #acc drafts =     7, #gen tokens =    512, #acc tokens =   139, #mean acc len = 18.38, #acc rate/pos = (0.875, 0.875, 0.750, 0.625, 0.500, 0.500, 0.500, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0
+draft-dflash2: #calls(b,g,a) =    7    398    398, #gen drafts =    398, #acc drafts =   321, #gen tokens =   1990, #acc tokens =  1024, #mean acc len = 3.57, #acc rate/pos = (0.807, 0.585, 0.465, 0.387, 0.329), dur(b,g,a) = 0.004, 2829.830, 0.037 ms
+### cmp base-nodraft new-nodraft
+prose    same for 23 of 287 tokens, then part: gap between first and second choice 0.0098 in base-nodraft and 0.0288 in new-nodraft (log-probability); each run's token is the other's second choice
+reason   same for 285 of 500 tokens, then part: gap between first and second choice 0.0746 in base-nodraft and 0.0556 in new-nodraft (log-probability); each run's token is the other's second choice
+list     same for 32 of 500 tokens, then part: gap between first and second choice 0.0032 in base-nodraft and 0.1542 in new-nodraft (log-probability); each run's token is the other's NOT in the top two
+code     same for 165 of 273 tokens, then part: gap between first and second choice 0.2193 in base-nodraft and 0.0424 in new-nodraft (log-probability); each run's token is the other's second choice
+explain  same for 28 of 288 tokens, then part: gap between first and second choice 0.0163 in base-nodraft and 0.0335 in new-nodraft (log-probability); each run's token is the other's second choice
+edit     same for 39 of 500 tokens, then part: gap between first and second choice 0.0663 in base-nodraft and 0.0124 in new-nodraft (log-probability); each run's token is the other's second choice
+0/6 identical
+### cmp new-nodraft new-draft
+prose    same for 34 of 287 tokens, then part: gap between first and second choice 0.0708 in new-nodraft and 0.0754 in new-draft (log-probability); each run's token is the other's second choice
+reason   same for 214 of 500 tokens, then part: gap between first and second choice 0.1216 in new-nodraft and 0.0873 in new-draft (log-probability); each run's token is the other's second choice
+list     same for 78 of 500 tokens, then part: gap between first and second choice 0.0513 in new-nodraft and 0.0335 in new-draft (log-probability); each run's token is the other's second choice
+code     identical for all 275 tokens
+explain  same for 25 of 360 tokens, then part: gap between first and second choice 0.3556 in new-nodraft and 0.0733 in new-draft (log-probability); each run's token is the other's second choice
+edit     same for 39 of 500 tokens, then part: gap between first and second choice 0.0124 in new-nodraft and 0.0466 in new-draft (log-probability); each run's token is the other's second choice
+1/6 identical
+### cmp base-nodraft base-draft
+prose    identical for all 296 tokens
+reason   same for 166 of 500 tokens, then part: gap between first and second choice 0.0663 in base-nodraft and 0.0223 in base-draft (log-probability); each run's token is the other's second choice
+list     same for 359 of 500 tokens, then part: gap between first and second choice 0.0653 in base-nodraft and 0.0999 in base-draft (log-probability); each run's token is the other's second choice
+code     identical for all 273 tokens
+explain  same for 28 of 288 tokens, then part: gap between first and second choice 0.0163 in base-nodraft and 0.2008 in base-draft (log-probability); each run's token is the other's second choice
+edit     same for 57 of 500 tokens, then part: gap between first and second choice 0.0547 in base-nodraft and 0.4762 in base-draft (log-probability); each run's token is the other's second choice
+2/6 identical
+### cmp base-draft new-draft
+prose    same for 23 of 296 tokens, then part: gap between first and second choice 0.0098 in base-draft and 0.0791 in new-draft (log-probability); each run's token is the other's second choice
+reason   same for 166 of 500 tokens, then part: gap between first and second choice 0.0223 in base-draft and 0.1993 in new-draft (log-probability); each run's token is the other's second choice
+list     same for 32 of 500 tokens, then part: gap between first and second choice 0.0032 in base-draft and 0.0108 in new-draft (log-probability); each run's token is the other's second choice
+code     same for 165 of 273 tokens, then part: gap between first and second choice 0.2193 in base-draft and 0.0795 in new-draft (log-probability); each run's token is the other's second choice
+explain  same for 25 of 331 tokens, then part: gap between first and second choice 0.0179 in base-draft and 0.0733 in new-draft (log-probability); each run's token is the other's second choice
+edit     same for 44 of 500 tokens, then part: gap between first and second choice 0.0802 in base-draft and 0.0238 in new-draft (log-probability); each run's token is the other's second choice
+0/6 identical

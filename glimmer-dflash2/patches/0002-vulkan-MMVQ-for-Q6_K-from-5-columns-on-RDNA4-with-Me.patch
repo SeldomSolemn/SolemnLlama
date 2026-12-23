@@ -1,0 +1,33 @@
+From b9a5bdc08b38a5f2a3cc08841a45a3d4e9766648 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:01:24 -0600
+Subject: [PATCH 2/4] vulkan: MMVQ for Q6_K from 5 columns on RDNA4 with Mesa
+
+RX 9070 XT, RADV, Q6_K 202048 x 6656 (the output head of Muse Glimmer 1.5): the dequant shader takes 1.85 ms for
+one column, 2.52 for 6 and 3.39 for 8. MMVQ takes 1.88, 2.11 and 2.09. One decode pass: 6 columns 28.6 -> 28.45 ms,
+7 columns 31.2 -> 30.3, 8 columns 33.0 -> 31.6.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 1dd4b70bd..ef9232404 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -8710,6 +8710,16 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+     // q6_k only has 2-byte alignment which makes it somewhat problematic,
+     // using MMVQ is only a win on Intel.
+     bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL;
++    // RDNA4 with Mesa (measured on an RX 9070 XT with RADV, 202048 x 6656): for one column the dequant shader is as fast
++    // (1.85 ms against 1.88), but its time grows with the columns (6 columns: 2.52 ms, 8: 3.39) and MMVQ's hardly
++    // does (2.11 and 2.09).
++    // GGML_VK_MMVQ_Q6_K_MIN_COLS: the column count from which Q6_K uses MMVQ (for tuning, 0 turns it off)
++    if (src0_type == GGML_TYPE_Q6_K && !mmvq_q6 && device->vendor_id == VK_VENDOR_ID_AMD) {
++        static const char * env_min_cols = getenv("GGML_VK_MMVQ_Q6_K_MIN_COLS");
++        const bool rdna4_mesa = device->architecture == AMD_RDNA4 && device->driver_id != vk::DriverId::eAmdProprietary;
++        const uint32_t min_cols = env_min_cols ? (uint32_t) atoi(env_min_cols) : (rdna4_mesa ? 5u : 0u);
++        mmvq_q6 = min_cols > 0 && n >= min_cols;
++    }
+     if (src0_type == GGML_TYPE_Q6_K && !mmvq_q6) {
+         return false;
+     }

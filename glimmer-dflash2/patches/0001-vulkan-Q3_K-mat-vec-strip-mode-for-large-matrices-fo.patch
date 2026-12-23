@@ -1,0 +1,263 @@
+From 9651b9412c355314d4ee8b3aa043337b5e19b7d8 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 14:01:24 -0600
+Subject: [PATCH 1/4] vulkan: Q3_K mat-vec strip mode for large matrices, four
+ rows from 3 columns on RDNA4 with Mesa
+
+A Q3_K block stores its weights in bit planes, so the 16 bytes of qs that one 16-weight tile needs also hold three
+other tiles, and its 16 bytes of hmask hold seven others. In strip mode one invocation computes the four tiles that
+share those bytes. Rows are computed by clusters of 8 invocations and summed with subgroupClusteredAdd, so a row of
+6656 columns keeps all 64 invocations busy. It is used for 3 to 8 columns on matrices with at least 8192 rows; with
+fewer rows it starts too few workgroups and the default path is faster. The default Q3_K path now computes four
+rows per workgroup from 3 columns up (was 5).
+
+RX 9070 XT, RADV, Muse Glimmer 1.5 30B Q3_K_M, one decode pass with 2048 tokens of context, ms:
+columns   3      4      5      6      7      8
+before  26.9   30.0   28.5   29.8   32.6   35.4
+after   26.0   27.1   27.3   28.6   31.2   32.8
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |   3 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  38 ++++-
+ .../vulkan-shaders/mul_mat_vecq.comp          | 149 ++++++++++++++++++
+ 3 files changed, 189 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index fa841cb61..1d57eaa03 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -979,6 +979,9 @@ struct vk_device_struct {
+     vk_mat_vec_input_pipelines pipeline_dequant_mul_mat_vec_f32_bf16[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_mat_vec_pipelines pipeline_dequant_mul_mat_vec_f16[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_mat_vec_pipelines pipeline_dequant_mul_mat_vec_q8_1[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
++    // Q3_K x q8_1 strip mode (see mul_mat_vecq.comp), used for matrices with at least q3_k_strip_min_rows rows
++    vk_mat_vec_pipelines pipeline_dequant_mul_mat_vec_q3_k_strip[mul_mat_vec_max_cols];
++    uint32_t q3_k_strip_min_rows = 0;
+     vk_mat_vec_input_pipelines pipeline_dequant_mul_mat_vec_id_f32_bf16[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
+     vk_mat_vec_pipelines pipeline_dequant_mul_mat_vec_id_q8_1[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index dee7b3496..1dd4b70bd 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4034,7 +4034,39 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     // Four rows can be slower for these quants on the AMD proprietary driver.
+                     const bool use_default_rows = rdna4_amd_prop &&
+                         (shader.type == GGML_TYPE_Q3_K || shader.type == GGML_TYPE_Q5_K || shader.type == GGML_TYPE_IQ4_XS);
+-                    const uint32_t rows = use_four_rows && !use_default_rows ? 4u : shader.default_rows;
++                    // RDNA4 with Mesa (measured on an RX 9070 XT with RADV): Q3_K is faster with four rows from 3 columns up.
++                    const bool q3_k_rdna4_mesa = shader.type == GGML_TYPE_Q3_K && device->architecture == AMD_RDNA4 && !rdna4_amd_prop && i >= 2;
++                    uint32_t rows = (use_four_rows && !use_default_rows) || q3_k_rdna4_mesa ? 4u : shader.default_rows;
++
++                    // The n-th number of a comma-separated list, for the settings below that depend on the column count.
++                    auto const &env_by_cols = [&](const char * name, uint32_t value) {
++                        const char * c = getenv(name);
++                        uint32_t idx = 0;
++                        while (c != nullptr && idx < i && (c = strchr(c, ',')) != nullptr) { ++c; ++idx; }
++                        return c != nullptr && idx == i ? (uint32_t) atoi(c) : value;
++                    };
++                    // GGML_VK_MMVQ_ROWS_Q3_K=r1,...,r8: rows per workgroup by column count (for tuning, 0 keeps the default)
++                    if (shader.type == GGML_TYPE_Q3_K) {
++                        const uint32_t env_rows = env_by_cols("GGML_VK_MMVQ_ROWS_Q3_K", 0);
++                        rows = env_rows > 0 ? env_rows : rows;
++                    }
++
++                    // Q3_K strip mode (see mul_mat_vecq.comp) for matrices with many rows. It needs the subgroup-only reduction
++                    // and a workgroup of one subgroup of 64. With few rows it starts too few workgroups to keep the GPU busy,
++                    // so those matrices stay on the default path (4096 x 6656 was slower, 19968 x 6656 faster).
++                    // GGML_VK_Q3K_STRIP=r1,...,r8: rows per cluster of 8 invocations by column count (for tuning, 0 turns it off)
++                    if (shader.type == GGML_TYPE_Q3_K && reduc == SHADER_REDUCTION_MODE_SUBGROUP && use_subgroups && device->subgroup_clustered &&
++                        subgroup_size_int == 64 && wg_size_subgroup_int == 64) {
++                        const uint32_t strip_rows = env_by_cols("GGML_VK_Q3K_STRIP", q3_k_rdna4_mesa ? 4u : 0u);
++                        if (strip_rows > 0) {
++                            const uint32_t strip_cluster = 8;
++                            const uint32_t strip_wg_rows = (64 / strip_cluster) * strip_rows;
++                            device->q3_k_strip_min_rows = 8192;
++                            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_q3_k_strip[i], shader.variants, mul_mat_vec_num_bindings,
++                                                     sizeof(vk_mat_vec_push_constants), {strip_wg_rows, 1, 1},
++                                                     {wg_size_subgroup_int, strip_wg_rows, i+1, 0, 1, strip_cluster}, true, use_subgroups, subgroup_size_int);
++                        }
++                    }
+ 
+                     create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_q8_1[w][shader.type][i], shader.variants, mul_mat_vec_num_bindings,
+                                              sizeof(vk_mat_vec_push_constants), {rows, 1, 1}, {wg_size_subgroup_int, rows, i+1}, true, use_subgroups, subgroup_size_int);
+@@ -7212,6 +7244,10 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+         if (ctx->device->vendor_id == VK_VENDOR_ID_INTEL) {
+             dmmv_wg = DMMV_WG_SIZE_SUBGROUP;
+         }
++        if (a_type == GGML_TYPE_Q3_K && dmmv_wg == DMMV_WG_SIZE_SUBGROUP && ctx->device->q3_k_strip_min_rows > 0 &&
++            m >= ctx->device->q3_k_strip_min_rows && k % 256 == 0 && ctx->device->pipeline_dequant_mul_mat_vec_q3_k_strip[num_cols-1][dst_idx]) {
++            return ctx->device->pipeline_dequant_mul_mat_vec_q3_k_strip[num_cols-1][dst_idx];
++        }
+         return ctx->device->pipeline_dequant_mul_mat_vec_q8_1[dmmv_wg][a_type][num_cols-1][dst_idx];
+     }
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+index 27e4f4020..ed9cc2a36 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -3,6 +3,14 @@
+ #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+ #extension GL_EXT_integer_dot_product : require
+ 
++// Q3_K strip mode (see strip_compute below) sums over clusters of 8 invocations.
++#if defined(DATA_A_Q3_K) && defined(USE_SUBGROUP_ADD_NO_SHMEM)
++#define MMVQ_Q3K_STRIP 1
++#extension GL_KHR_shader_subgroup_clustered : require
++#else
++#define MMVQ_Q3K_STRIP 0
++#endif
++
+ #define MMQ
+ #define NEEDS_IQ1S_GRID_GPU
+ #define KVALUES_IQ4NL_I8
+@@ -149,9 +157,150 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     reduce_result(temp, d_offset, first_row, num_rows, tid);
+ }
+ 
++#if MMVQ_Q3K_STRIP
++// Strip mode for Q3_K. A Q3_K block stores its weights in bit planes: one byte of qs holds 2 bits of four weights that are
++// 32 apart, and one byte of hmask holds the high bit of eight weights that are 32 apart. The default path gives each
++// invocation one tile of 16 weights, so it loads 16 bytes of qs and 16 bytes of hmask and uses a quarter and an eighth
++// of their bits. Here one invocation takes a strip: the four tiles that share the same 16 bytes of qs, which also share
++// the same 16 bytes of hmask. That is 64 weights for the loads of one tile.
++// A block has four strips. The workgroup is one subgroup of 64 invocations, split into clusters of 8. A cluster computes
++// STRIP_ROWS rows and its invocations take every 8th strip of those rows, so a row of ncols = 6656 (104 strips) keeps
++// all invocations busy for 13 iterations. The partial sums are added per cluster with subgroupClusteredAdd.
++layout (constant_id = 4) const uint Q3K_STRIP = 0;
++layout (constant_id = 5) const uint STRIP_CLUSTER = 8; // 8 or 16
++const uint STRIP_ROWS = NUM_ROWS * STRIP_CLUSTER / BLOCK_SIZE; // rows per cluster
++const uint STRIP_RESULTS = NUM_COLS * STRIP_ROWS;
++
++uvec4 strip_load4(const uint ib, const uint i16) {
++    return uvec4(uint32_t(data_a_packed16[ib].qs[i16    ]) | (uint32_t(data_a_packed16[ib].qs[i16 + 1]) << 16),
++                 uint32_t(data_a_packed16[ib].qs[i16 + 2]) | (uint32_t(data_a_packed16[ib].qs[i16 + 3]) << 16),
++                 uint32_t(data_a_packed16[ib].qs[i16 + 4]) | (uint32_t(data_a_packed16[ib].qs[i16 + 5]) << 16),
++                 uint32_t(data_a_packed16[ib].qs[i16 + 6]) | (uint32_t(data_a_packed16[ib].qs[i16 + 7]) << 16));
++}
++
++uvec4 strip_load4_hmask(const uint ib, const uint i16) {
++    return uvec4(uint32_t(data_a_packed16[ib].hmask[i16    ]) | (uint32_t(data_a_packed16[ib].hmask[i16 + 1]) << 16),
++                 uint32_t(data_a_packed16[ib].hmask[i16 + 2]) | (uint32_t(data_a_packed16[ib].hmask[i16 + 3]) << 16),
++                 uint32_t(data_a_packed16[ib].hmask[i16 + 4]) | (uint32_t(data_a_packed16[ib].hmask[i16 + 5]) << 16),
++                 uint32_t(data_a_packed16[ib].hmask[i16 + 6]) | (uint32_t(data_a_packed16[ib].hmask[i16 + 7]) << 16));
++}
++
++void strip_compute(const uint first_row) {
++    const uint lane = gl_SubgroupInvocationID;
++    const uint cl = lane / STRIP_CLUSTER;
++    const uint l = lane % STRIP_CLUSTER;
++
++    get_offsets(a_offset, b_offset, d_offset);
++    b_offset /= QUANT_K_Q8_1;
++
++    const uint last_row = p.stride_d - 1;
++    const uint blocks_per_row = p.ncols / QUANT_K;
++    const uint num_strips = p.ncols / 64;
++
++    // first block of each row of this cluster; a row past the end repeats the last row and is not stored
++    uint row_block[NUM_ROWS];
++    [[unroll]] for (uint r = 0; r < STRIP_ROWS; ++r) {
++        row_block[r] = min(first_row + cl * STRIP_ROWS + r, last_row) * blocks_per_row + a_offset;
++    }
++
++    FLOAT_TYPE acc[NUM_COLS][NUM_ROWS];
++    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++        [[unroll]] for (uint r = 0; r < STRIP_ROWS; ++r) {
++            acc[j][r] = FLOAT_TYPE(0.0f);
++        }
++    }
++
++    for (uint s = l; s < num_strips; s += STRIP_CLUSTER) {
++        const uint bk = s / 4;      // block in the row
++        const uint h = (s / 2) % 2; // half of the block: weights 0..127 or 128..255
++        const uint q = s % 2;       // half of each group of 32 weights
++
++        // tile t of the strip is the 16 weights at 32 * (4 * h + t) + 16 * q
++        ivec4 w[NUM_ROWS][4];
++        vec4 w_scale[NUM_ROWS];
++        [[unroll]] for (uint r = 0; r < STRIP_ROWS; ++r) {
++            const uint ib = row_block[r] + bk;
++            const uvec4 qs = strip_load4(ib, 16 * h + 8 * q);
++            const uvec4 hm = strip_load4_hmask(ib, 8 * q);
++            const float d = float(data_a_packed16[ib].d);
++            // scale index of tile t: is = 2 * (4 * h + t) + q. Low 4 bits in byte is % 8, shifted by 4 * (is / 8);
++            // high 2 bits in byte 8 + is % 4, shifted by 2 * (is / 4).
++            const uvec2 sc_hi = uvec2(uint(data_a_packed16[ib].scales[4]), uint(data_a_packed16[ib].scales[5])) >> (8 * q);
++            [[unroll]] for (uint t = 0; t < 4; ++t) {
++                const uvec4 vals = ((qs >> (2 * t)) & 0x03030303u) | (((hm >> (4 * h + t)) & 0x01010101u) << 2);
++                // subtract 4 from every byte
++                w[r][t] = ivec4(((vals ^ 0x80808080u) - 0x04040404u) ^ 0x80808080u);
++                const uint sc_lo = (uint(data_a_packed16[ib].scales[t]) >> (8 * q + 4 * h)) & 0xFu;
++                const uint sc = sc_lo | (((sc_hi[t % 2] >> (2 * (2 * h + t / 2))) & 0x3u) << 4);
++                w_scale[r][t] = d * float(int(sc) - 32);
++            }
++        }
++
++        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++            const uint b_block = (j * p.batch_stride_b) / QUANT_K_Q8_1 + b_offset + 8 * bk + 4 * h;
++            [[unroll]] for (uint t = 0; t < 4; ++t) {
++                const uint b_outer = (b_block + t) / 4;
++                const uint b_inner = (b_block + t) % 4;
++                const float b_d = float(data_b[b_outer].ds[b_inner].x);
++                const ivec4 b_qs = ivec4(data_b[b_outer].qs[b_inner * 8 + q * 4    ],
++                                         data_b[b_outer].qs[b_inner * 8 + q * 4 + 1],
++                                         data_b[b_outer].qs[b_inner * 8 + q * 4 + 2],
++                                         data_b[b_outer].qs[b_inner * 8 + q * 4 + 3]);
++                [[unroll]] for (uint r = 0; r < STRIP_ROWS; ++r) {
++                    int32_t q_sum = 0;
++                    q_sum += dotPacked4x8EXT(w[r][t].x, b_qs.x);
++                    q_sum += dotPacked4x8EXT(w[r][t].y, b_qs.y);
++                    q_sum += dotPacked4x8EXT(w[r][t].z, b_qs.z);
++                    q_sum += dotPacked4x8EXT(w[r][t].w, b_qs.w);
++                    acc[j][r] += FLOAT_TYPE(b_d * w_scale[r][t] * float(q_sum));
++                }
++            }
++        }
++    }
++
++    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++        [[unroll]] for (uint r = 0; r < STRIP_ROWS; ++r) {
++            if (STRIP_CLUSTER == 16) {
++                acc[j][r] = subgroupClusteredAdd(acc[j][r], 16);
++            } else {
++                acc[j][r] = subgroupClusteredAdd(acc[j][r], 8);
++            }
++        }
++    }
++
++    // Every invocation of a cluster has the cluster's sums. Result e is column e / STRIP_ROWS, row e % STRIP_ROWS,
++    // and invocation e % STRIP_CLUSTER of the cluster stores it.
++    [[unroll]] for (uint e0 = 0; e0 < STRIP_RESULTS; e0 += STRIP_CLUSTER) {
++        const uint e = e0 + l;
++        const uint j = e / STRIP_ROWS;
++        const uint n = cl * STRIP_ROWS + e % STRIP_ROWS;
++        if (e < STRIP_RESULTS && first_row + n <= last_row) {
++            FLOAT_TYPE value = FLOAT_TYPE(0);
++            [[unroll]] for (uint jj = 0; jj < NUM_COLS; ++jj) {
++                [[unroll]] for (uint rr = 0; rr < STRIP_ROWS; ++rr) {
++                    if (jj * STRIP_ROWS + rr == e) {
++                        value = acc[jj][rr];
++                    }
++                }
++            }
++            store_output(j, n, d_offset, first_row, value);
++        }
++    }
++}
++#endif
++
+ void main() {
+     const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+ 
++#if MMVQ_Q3K_STRIP
++    if (Q3K_STRIP != 0) {
++        if (first_row < p.stride_d) {
++            strip_compute(first_row);
++        }
++        return;
++    }
++#endif
++
+ #ifdef NEEDS_INIT_IQ_SHMEM
+     init_iq_shmem(gl_WorkGroupSize);
+ #endif

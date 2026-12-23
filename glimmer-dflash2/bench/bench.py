@@ -29,7 +29,7 @@ W = {
 BIG = ''.join(f"\n// ===== file: {f} =====\n" + open(SRC + 'src/' + f).read() for f in ('llama-graph.cpp', 'llama-context.cpp', 'llama-kv-cache.cpp', 'llama-vocab.cpp', 'llama-sampler.cpp', 'llama-model.cpp'))
 def deep(nchars):
     return dict(messages=U("Here are several C++ source files.\n\n```cpp\n" + BIG[:nchars] + "\n```\n\nPick the single most complex function in these files, explain step by step what it does, and suggest one concrete refactoring with code."), max_tokens=600)
-DEEP = {'deep30': deep(100000), 'deep58': deep(196000), 'deep110': deep(372000)}   # about 30k / 58k / 110k tokens of prompt
+DEEP = {'deep30': deep(100000), 'deep58': deep(196000), 'deep110': deep(372000), 'deep125': deep(455000)}   # about 30k / 58k / 102k / 125k tokens of prompt
 ALL = ','.join(W)
 W.update(DEEP)
 wl = (sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != 'all' else ALL).split(',')

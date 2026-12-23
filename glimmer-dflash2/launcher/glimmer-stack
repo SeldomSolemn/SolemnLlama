@@ -5,7 +5,7 @@
 #
 #   glimmer-stack            start with 65,536 tokens of context (the same as --64k)
 #   glimmer-stack --64k       65,536 ctx   needs 14,700 MiB of free VRAM with the drafter, 13,620 without it
-#   glimmer-stack --128k     131,072 ctx   needs 14,400 MiB of free VRAM (it has no room for the drafter)
+#   glimmer-stack --128k     131,072 ctx   needs 15,100 MiB of free VRAM with the drafter, 14,400 without it
 #   glimmer-stack --stop     stop it (only this launcher's server; Qwen and Loyal are left alone)
 #
 # Writing speed. Measured 2026-12-20 on the RX 9070 XT (16,304 MiB, the desktop holding ~1,400 of it), every
@@ -13,7 +13,7 @@
 # pass over the ~12 GiB of weights on the card, and that keeps the card's memory close to saturated, so
 # faster kernels have little left to win (the newer llama.cpp by itself: +1 to +3%). What helps is proposing
 # several tokens and checking them in one pass ("drafting"). This launcher turns that on in two ways:
-#   - the drafter (64k only): Meta's DFlash-2 assistant for this model, a 5-layer network that reads the main
+#   - the drafter: Meta's DFlash-2 assistant for this model, a 5-layer network that reads the main
 #     model's inner state and proposes the next tokens in one go (--spec-type draft-dflash2). A pass that
 #     checks 5 drafted tokens takes 38-40 ms against 25 ms for a plain one, and one that checks 15 takes 68,
 #     so drafts are kept at 5 tokens (--spec-draft-n-max 5). With the sampling below the first drafted token
@@ -35,20 +35,45 @@
 #   (1,755 MiB) files do not fit beside the model at 64k. It gets 96% of the Q4_0 file's tokens per pass.
 #   Every measurement and the scripts: bench/ in this folder (results.tsv).
 #
+# Since 2026-12-22 the server is b13559 with four patches (patches/ in this folder), and the drafter is also
+# loaded at 128k when there is room. The patches shorten the pass that checks drafted tokens (5 drafted
+# tokens: 29.8 -> 28.4 ms on its own, 39 -> 36 ms with the drafter's pass and the rest of a round); a plain
+# pass stays at 24.0 ms. Before = unpatched b13559 as above (128k: n-gram drafting only), same prompts, two
+# rounds each, tok/s while writing:
+#     64k   chat answers               55-81 -> 59-88   writing and explaining code      72-91 -> 74-97
+#           a file given back edited   237-255 -> 262-280   57,000 tokens into the context   67 -> 69
+#     128k  chat answers               41-42 -> 59-88   writing and explaining code      41 -> 75-98
+#           a file given back edited   137-174 -> 262-281   102,000 tokens into the context  39 -> 69
+#           reading a prompt           930 -> 913 tok/s (102,000 tokens)
+#   Passes of one and two tokens compute bit for bit what they did. Passes that check 3 to 8 tokens sum in
+#   another order, and from 5 tokens the output layer reads its input as 8-bit blocks, as every other layer
+#   already did: perplexity through those passes 2.3030-2.3032 against 2.3024 (+/-0.048), acceptance of
+#   drafts unchanged, and at temperature 0 the texts part from the unpatched build's at near-ties, as they
+#   already do between drafting and not drafting. GGML_VK_MMVQ_Q6_K_MIN_COLS=0 in the environment gives the
+#   output layer its old kernel back, GGML_VK_Q3K_STRIP=0,0,0,0,0,0,0,0 the feed-forward layers.
+#
 # VRAM taken by the server itself: 64k with the drafter 14,450 MiB after loading and 14,500 with 57,000 tokens
 #   read; without the drafter 13,220 after loading, growing by ~4 MiB per 1,000 tokens read to ~13,470;
 #   128k ~13,750 after loading and ~14,190 with 117,000 tokens read.
+#   Patched build, 2026-12-22: 64k with the drafter 14,300 after loading and 14,450 with 57,000 tokens read;
+#   128k with the drafter 14,775 after loading and 14,970 at the most (the same with 102,000 and with
+#   124,500 tokens read), 128k without it 13,730 and 13,910. So at 128k the drafter is loaded when 15,100 MiB
+#   are free: with a desktop that holds 1,150 MiB that leaves 285 MiB free while writing and 190-200 at the
+#   peak, less than at 64k (about 700). When the desktop holds more than ~1,200 MiB the 128k start goes
+#   without the drafter (41 tok/s instead of 59-88 in chat).
 #   The model has 39 layers that look back 2,048 tokens and 13 that see everything, so only those 13 keep the
 #   whole context: doubling the context costs ~510 MiB.
-#   With the drafter only 250-450 MiB of VRAM stay free. A program that asks for more while the server runs
+#   With the drafter only a few hundred MiB of VRAM stay free. A program that asks for more while the server runs
 #   gets system memory for the rest and the server keeps its speed (tested: 700 MiB asked for with 458 free),
 #   so it is that program that may stutter. To leave the drafter out and keep ~1,500 MiB free:
 #   GLIMMER_DRAFT=ngram glimmer-stack (n-gram drafting only); GLIMMER_DRAFT=0 turns all drafting off.
 #
-# The server binary is its own copy in ~/.local/opt/glimmer-llama-speed (see VERSION there): unpatched
-# upstream llama.cpp b13559, apart from the builds qwen-stack and loyal-stack run, so updating those does not
-# change this one. The build this launcher ran before (b13257, ~/.local/opt/glimmer-llama) is kept:
-# GLIMMER_BUILD=old glimmer-stack starts it, with no drafting, exactly as before. Both builds know the
+# The server binary is its own copy in ~/.local/opt/glimmer-llama-speed2: llama.cpp b13559 with the patches
+# of this folder, apart from the builds qwen-stack and loyal-stack run, so updating those does not change
+# this one. When it is not installed the launcher says so and runs the unpatched b13559 in
+# ~/.local/opt/glimmer-llama-speed, which GLIMMER_BUILD=upstream glimmer-stack also starts. The build before
+# that (b13257, ~/.local/opt/glimmer-llama) is kept too: GLIMMER_BUILD=old glimmer-stack starts it, with no
+# drafting, exactly as before. All three builds know the
 # model's chat format (messages addressed "to=self" for thinking, "to=commentary" before tool calls,
 # "to=user" for the answer) and return the thinking as reasoning_content, apart from the answer.
 #
@@ -79,9 +104,15 @@ set -euo pipefail
 MODEL=${GLIMMER_MODEL:-$HOME/models/Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf}
 # the drafter: Q3_K_S made with llama-quantize from ggml-org's BF16 conversion of meta-models/Muse-Glimmer-1.5-30B-assistant
 DRAFTER=${GLIMMER_DRAFTER:-$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf}
-NEW_OPT="$HOME/.local/opt/glimmer-llama-speed"   # upstream b13559
+NEW_OPT="$HOME/.local/opt/glimmer-llama-speed2"  # b13559 with the patches of this folder (patches/)
+UP_OPT="$HOME/.local/opt/glimmer-llama-speed"    # unpatched upstream b13559, what this launcher ran before the patches
 OLD_OPT="$HOME/.local/opt/glimmer-llama"         # b13257, what this launcher ran before the drafting
-OPT=$NEW_OPT; [ "${GLIMMER_BUILD:-}" = old ] && OPT=$OLD_OPT
+OPT=$NEW_OPT
+case "${GLIMMER_BUILD:-}" in
+  old) OPT=$OLD_OPT ;;
+  upstream) OPT=$UP_OPT ;;
+  *) [ -x "$NEW_OPT/bin/llama-server" ] || { echo "the patched build is not installed ($NEW_OPT): using the unpatched one"; OPT=$UP_OPT; } ;;
+esac
 BIN="$OPT/bin"
 PORT=${GLIMMER_STACK_PORT:-${QWEN_STACK_PORT:-8081}}   # another port: for testing beside a running server
 LOGDIR="$HOME/.local/state/glimmer-stack"
@@ -92,21 +123,21 @@ SLEEP=${GLIMMER_SLEEP_SECONDS:-300}; [[ "$SLEEP" =~ ^[0-9]+$ ]] || SLEEP=300
 SLEEP_ARGS=(); [ "$SLEEP" -gt 0 ] && SLEEP_ARGS=(--sleep-idle-seconds "$SLEEP")
 
 # NEED: MiB of VRAM that must be free before the start = what the server takes with its context full, plus ~150
-# NEED_DRAFTER: the same with the drafter loaded (0: this mode has no room for it)
+# NEED_DRAFTER: the same with the drafter loaded (0: this mode has no room for it); at 128k it is the measured peak plus ~130
 case "${1:-}" in
   ""|--64k) MODE=64k;  CTX=65536;  NEED=13620; NEED_DRAFTER=14700 ;;
-  --128k)   MODE=128k; CTX=131072; NEED=14400; NEED_DRAFTER=0 ;;
+  --128k)   MODE=128k; CTX=131072; NEED=14400; NEED_DRAFTER=15100 ;;
   --stop)   MODE=stop ;;
   *) echo "usage: glimmer-stack [--64k | --128k | --stop]"; exit 2 ;;
 esac
 
-# this launcher's servers on our port: told apart from Qwen's and Loyal's by the binary they run (either build)
+# this launcher's servers on our port: told apart from Qwen's and Loyal's by the binary they run (any of the three builds)
 server_pids() {
-  local p exe new old
-  new=$(readlink -f "$NEW_OPT/bin/llama-server"); old=$(readlink -f "$OLD_OPT/bin/llama-server")
+  local p exe new up old
+  new=$(readlink -f "$NEW_OPT/bin/llama-server"); up=$(readlink -f "$UP_OPT/bin/llama-server"); old=$(readlink -f "$OLD_OPT/bin/llama-server")
   for p in $(pgrep -x llama-server || true); do
     exe=$(readlink -f "/proc/$p/exe" 2>/dev/null)
-    [ "$exe" = "$new" ] || [ "$exe" = "$old" ] || continue
+    [ "$exe" = "$new" ] || [ "$exe" = "$up" ] || [ "$exe" = "$old" ] || continue
     [[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" =~ "--port $PORT " ]] && echo "$p"
   done
   return 0
