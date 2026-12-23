@@ -1,3 +1,4 @@
 build/
 *.log
 __pycache__/
+bench/speed2/logs/

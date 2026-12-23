@@ -44,12 +44,16 @@ All results below were measured on one machine: Ryzen 7 5800X, one Radeon RX 907
 affordable mid-range card), Mesa
 RADV, llama.cpp Vulkan backend. Nothing here has been tested on other hardware yet.
 
-- **Qwen4-35B-A3B on one 16 GB card** (patches `0001`-`0005`). Upstream pull requests by other
-  contributors (#34202, #34454, #34421) plus local patches that make the MTP draft head score a
-  token shortlist, with settings that keep every expert layer in VRAM. Decode speed in the
+- **Qwen4-35B-A3B on one 16 GB card** (patches `0001`-`0006`). One upstream pull request by another
+  contributor (#34454) plus local patches: the MTP draft head scores a token shortlist, the rows of
+  the model's n-gram table are read ahead of the pass that needs them, and flash attention keeps its
+  scratch memory flat, with settings that keep every expert layer in VRAM. Decode speed in the
   long-context modes went from about 71-128 to about 158-274 tokens per second against the stock
-  llama.cpp package with the earlier settings, with no measurable quality change (perplexity 1.5533
-  before, 1.5523 after, each ±0.0146). Rows are in `bench/results.tsv`.
+  llama.cpp package with the earlier settings (December 13), and the December 22 round added about
+  37% on thinking and chat and 18% on code against that build, with no measurable quality change
+  (perplexity 1.5533 stock, 1.5523 and 1.5542 for the two builds, each ±0.0146). Rows are in
+  `bench/results.tsv` and `bench/speed2/results.tsv`; the second round is written up in
+  `bench/speed2/RESULTS.md`.
 - **Loyal 6GB speed work** (`loyal/`): a lossless TQ1_0 to TQ2_0 repack, an integer-dot Vulkan
   matrix-vector kernel for TQ2_0, and the base model's MTP head grafted back in. Decode on
   app-shaped requests went from about 39 to about 76-78 tokens per second on chat and 87-97 on
@@ -66,19 +70,22 @@ Nothing in this section is finished, and none of it is claimed as working on RDN
 
 ### Vulkan command-buffer replay on RDNA4 ([#2](https://github.com/SeldomSolemn/SolemnLlama/issues/2))
 
-Record a decode or verify graph's Vulkan command buffers once per graph shape and draft width, then
-resubmit them on later tokens, cutting the CPU cost of re-recording thousands of dispatches per
-token. Builds on upstream Vulkan PRs [#24720](https://github.com/ggml-org/llama.cpp/pull/24720) and
-[#34011](https://github.com/ggml-org/llama.cpp/pull/34011); the ROCm/HIP backend already has HIP
-graphs ([#22254](https://github.com/ggml-org/llama.cpp/pull/22254)). Neither Vulkan PR is merged, and
-there are no published RDNA4 numbers. Status: planned.
+Done upstream: [#34011](https://github.com/ggml-org/llama.cpp/pull/34011) merged on December 19 and
+is part of the base this repository builds on. Measured on the RX 9070 XT by switching it off in the
+same build (`GGML_VK_DISABLE_GRAPH_REPLAY=1`, two rounds): it is worth 16% on thinking, 23% on chat,
+12% on code and 7% on edits for Qwen4-35B-A3B. Rows and method are in `bench/speed2/`. Status:
+works today, nothing left to build here.
 
 ### DMTP drafter on RDNA4 ([#3](https://github.com/SeldomSolemn/SolemnLlama/issues/3))
 
 `--spec-type draft-dmtp`: the target's MTP head proposes the first token and a DMTP block drafter
 proposes the rest of the block in one pass, for Qwen4-35B-A3B and Loyal. DMTP already runs on AMD
 through Vulkan in third-party llama.cpp forks, benchmarked on RDNA3 cards and a Radeon 890M. It is
-not in upstream llama.cpp, and there are no published RDNA4 results. Status: planned.
+not in upstream llama.cpp, and there are no published RDNA4 results. Status: planned, and not
+recommended for Qwen4-35B-A3B on this card as things stand. The December 22 measurements show that
+longer drafts lose here (4 and 5 draft tokens are 7-20% slower than 3, acceptance falls from 0.48 to
+0.39 and 0.32), the published gains are for batched serving, and the 73,728 mode has no VRAM for a
+second drafter. The reasoning is in `bench/speed2/RESULTS.md`. It stays open for Loyal.
 
 ### Adaptive draft-length controller ([#4](https://github.com/SeldomSolemn/SolemnLlama/issues/4))
 
@@ -86,12 +93,13 @@ Choose how many draft tokens to verify each round from recent acceptance and the
 each verify width, without changing the output. Adaptive draft length already exists in llama.cpp
 PRs [#25726](https://github.com/ggml-org/llama.cpp/pull/25726),
 [#27210](https://github.com/ggml-org/llama.cpp/pull/27210) and
-[#33429](https://github.com/ggml-org/llama.cpp/pull/33429). An experimental controller (patch
-`0006`, `--spec-adaptive`) is related to #33429 and differs in staying exact with sampled drafts,
-covering ngram-mod drafting, and capping the draft before drafting. `0006` and #33429 change the same
-code, so they are alternatives. Status: experimental, tested on CPU only, not yet published in this
-repository, and not yet benchmarked on the RX 9070 XT. The first 9070 XT measurement is the cost of
-rebuilding Vulkan graphs when the draft width changes.
+[#33429](https://github.com/ggml-org/llama.cpp/pull/33429). An experimental controller
+(`--spec-adaptive`) is related to #33429 and differs in staying exact with sampled drafts, covering
+ngram-mod drafting, and capping the draft before drafting. Status: experimental, not published in
+this repository, and not recommended for Qwen4-35B-A3B now. Its gains on the RX 9070 XT were measured
+on the December 13 build, where a shorter draft meant fewer n-gram table rows to wait for. With the
+read-ahead of December 22 that wait is gone, draft lengths 2 and 3 are level and 4 and 5 are slower,
+so a controller has little left to choose between (`bench/speed2/RESULTS.md`).
 
 ### Budget cards, more hardware, and easier setup
 

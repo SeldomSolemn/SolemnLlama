@@ -1,0 +1,46 @@
+From e8bba2c320c32252db97ffc43602926a189c19f7 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:20:59 -0600
+Subject: [PATCH 5/5] vulkan : GGML_VK_FA_SCRATCH_MAX_MIB limits the flash
+ attention K/V scratch, default 0
+
+With a quantized K/V cache, flash attention dequantizes the cache into an f16 scratch buffer for batches of 64 or more
+tokens. The scratch grows with the cache depth and is kept: for qwen4exp with a q4_0 cache it reached 128 MiB in the
+target context and 80 MiB in the draft context after a 58,669-token prompt, on a card with 16 GB that the model and
+the cache already fill.
+
+On an RX 9070 XT (RADV) the scratch bought no speed. A 58,669-token prompt at 73,728 context ran at 1,890-1,905 tok/s
+with it and 1,911 tok/s without it, with 247 against 418 MiB of VRAM left. At 131,072 context, where the memory is not
+there, a 103,803-token prompt ran at 638 tok/s with it and 1,190 tok/s without it.
+
+GGML_VK_FA_SCRATCH_MAX_MIB is the largest scratch that may be taken, in MiB. A larger one is not allocated and the
+quantized cache is read directly, the path that sizes above the device's buffer limit already take. Unset means 0 in
+this build. A negative value removes the limit, which is the behaviour without this change.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 00baac035..3b7e344a2 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -11183,7 +11183,15 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint64_t v_scratch_offset = ROUNDUP_POW2(k_sz, ctx->device->properties.limits.minStorageBufferOffsetAlignment);
+     // K and V share one scratch buffer, so the sum must fit in one allocation
+     const uint64_t dequant_kv_sz = v_scratch_offset + v_sz;
+-    const uint64_t kv_scratch_limit = std::min<uint64_t>({ctx->device->max_buffer_size, ctx->device->max_memory_allocation_size, SIZE_MAX});
++    // The f16 scratch of a dequantized K/V cache grows with the cache depth, in every context that runs flash attention.
++    // GGML_VK_FA_SCRATCH_MAX_MIB is the largest scratch that may be taken: with a larger one the quantized cache is read
++    // directly. Unset means 0 in this build, a negative value means no limit.
++    static const uint64_t kv_scratch_max = [] {
++        const char * env = getenv("GGML_VK_FA_SCRATCH_MAX_MIB");
++        const long long mib = env ? atoll(env) : 0;
++        return mib < 0 ? UINT64_MAX : (uint64_t) mib * 1024 * 1024;
++    }();
++    const uint64_t kv_scratch_limit = std::min<uint64_t>({ctx->device->max_buffer_size, ctx->device->max_memory_allocation_size, SIZE_MAX, kv_scratch_max});
+     const bool copy_dense_kv = kv_raw_strided && !kv_rows;
+     vk_pipeline & pack_k = kv_raw_strided ? ctx->device->pipeline_fa_kv_rows_copy : ctx->device->pipeline_dequant_transpose[k->type];
+     vk_pipeline & pack_v = kv_raw_strided ? ctx->device->pipeline_fa_kv_rows_copy : ctx->device->pipeline_dequant_transpose[v->type];
+-- 
+2.56.1
+

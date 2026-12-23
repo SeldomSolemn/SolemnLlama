@@ -24,6 +24,25 @@ three seeds, idle desktop. "Before" is the stock llama.cpp package with 0 / 4 / 
 Perplexity on a fixed text is 1.5533 before and 1.5523 after (each ±0.0146). The rows are in `bench/results.tsv`;
 how to read them, and what else was measured, is in `bench/README.md` and `docs/notes.md`.
 
+### Second round, December 22
+
+Against the build of the table above (the "After" column), same settings, 73,728 context, tokens per second pooled
+over seven rounds of the old build and three of the new one:
+
+| Workload | Old build | New build | New build with `-bs` |
+|---|---|---|---|
+| think | 121.7 | 166.7 | 171.5 |
+| chat (with tools) | 110.8 | 152.3 | 150.2 |
+| code | 150.8 | 177.8 | 184.6 |
+| edit | 275.7 | 298.9 | 353.9 |
+| the same edit with thinking off | 280.6 | 293.3 | 354.8 |
+
+At 131,072 context with one expert layer in RAM: think 96.9 to 112.8, code 115.0 to 124.3, a 103,803-token prompt
+954 to 1,167 tok/s. Perplexity 1.5523 old, 1.5542 new (each ±0.0146); token by token on the same text the log
+perplexity ratio is 0.0015 ± 0.0012. What changed: a newer upstream (Vulkan command-buffer replay among it), the
+read-ahead of the n-gram table, and a limit on a flash-attention scratch buffer. The method, the quality gates, the
+dead ends and what was not tested are in [`bench/speed2/RESULTS.md`](bench/speed2/RESULTS.md).
+
 This is one model on one card. Nothing here was tested on other hardware.
 
 ## Contents
@@ -31,10 +50,10 @@ This is one model on one card. Nothing here was tested on other hardware.
 | File | What it is |
 |---|---|
 | `BASE` | Upstream commit the patches apply to. |
-| `patches/0001-pr34202-…` | Upstream PR #34202: the draft context shares the target's compute buffers (less VRAM). |
-| `patches/0002-pr34454-…` | Upstream PR #34454: async uploads written directly into host-visible buffers. |
-| `patches/0003-pr34421-…` | Upstream PR #34421: Vulkan implementation of the top-k row selection (no CPU fallback, less VRAM at depth). |
-| `patches/0004-…`, `0005-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
+| `patches/0001-pr34454-…` | Upstream PR #34454: async uploads written directly into host-visible buffers. |
+| `patches/0002-…`, `0003-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
+| `patches/0004-…`, `0005-…` | Local: the rows of the n-gram table that the next tokens need are read in the background, ahead of the pass that uses them (`LLAMA_PREFETCH_TOKENS=0` switches it off). |
+| `patches/0006-…` | Local: flash attention no longer dequantizes the K/V cache into a scratch buffer that grows with the context depth (`GGML_VK_FA_SCRATCH_MAX_MIB`, 0 in this build). It cost about 208 MiB of VRAM after a 59,000-token prompt and bought no speed on this card. |
 | `shortlist/ids-general-50k.bin` | The shortlist: 50,497 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin`, `ids-32k.bin` and `ids-64k.bin` are earlier lists that miss many everyday English words. |
 | `shortlist/ids-general-65k.bin` | The shortlist for Loyal's speed build: 64,901 sorted int32 token ids (`ids-32k.bin` plus every ASCII token with an id below 60,000). |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
@@ -46,8 +65,9 @@ This is one model on one card. Nothing here was tested on other hardware.
 | `apply.sh` | Makes a source tree: `BASE` + the patches, as a git worktree of an existing llama.cpp clone. |
 | `build.sh` | Builds `llama-server` and `llama-perplexity` and installs to `~/.local/opt/qwen-llama`. |
 
-The three PR patches are squashed copies of other people's open pull requests (authors and head commits are in
-each file's header), kept here so the build does not depend on those branches staying as they were. MIT, as llama.cpp.
+The PR patch is a squashed copy of another person's open pull request (author and head commit are in the file's
+header), kept here so the build does not depend on that branch staying as it was. PRs #34202 and #34421 were patches
+here until they merged upstream. MIT, as llama.cpp.
 
 ## Loyal 6GB
 
@@ -79,6 +99,9 @@ coding, and to 245-258 tok/s when a file is given back with edits.
       --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic \
       --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0 --jinja
 
+Adding `-bs` (backend sampling) gave the same output for the same seeds and was 18-21% faster on long copied text
+and 3-4% on thinking and code, for 51 MiB more VRAM (`bench/speed2/RESULTS.md`). It is not in the launcher yet.
+
 The shortlist only limits what the draft head may propose. The main model verifies every token against its full
 vocabulary, so a token missing from the list costs a rejected draft, not a wrong output.
 
@@ -105,7 +128,7 @@ upstream is not picked up automatically.
 
 1. For each PR patch, check whether the pull request has merged. If it has, delete the patch.
 2. Put the new upstream commit in `BASE` and run `apply.sh` into a fresh directory. A patch that no longer applies
-   has to be refreshed from its PR branch (or, for 0004/0005, rebased by hand).
+   has to be refreshed from its PR branch (or, for the local patches 0002-0006, rebased by hand).
 3. Build, then gate the result before using it:
    - quality: `llama-perplexity -c 4096 -b 512 -ctk q4_0 -ctv q4_0` on a fixed text, compared with an unpatched
      build. The first build measured 1.5523 against 1.5533 unpatched (each ±0.0146). The stronger test is the
@@ -128,3 +151,6 @@ upstream is not picked up automatically.
 - PR #33873 (indexer bypass): the only patch that moved perplexity (1.5589).
 - Fused Vulkan kernels for this architecture: ~6% on passes without a draft, nothing with drafting, different numerics.
 - PR #34261: no measurable gain.
+- PR #34121 (IQ matrix-vector kernels): no gain. PR #33586 (draft verification on the GPU): slower than plain `-bs`.
+- Holding the amdgpu `peak` power state, `RADV_PERFTEST=cswave32`, draft lengths 4 and 5: slower or no gain.
+  Rows and reasons for these are in `bench/speed2/RESULTS.md`.

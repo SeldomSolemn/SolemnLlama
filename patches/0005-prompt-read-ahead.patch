@@ -1,0 +1,56 @@
+From 81e1e9589f8b1fe19bf5f4d3c1bfcd75e481d7bc Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:34:36 -0600
+Subject: [PATCH 4/5] server : hint the prompt tokens of the current and the
+ next batch
+
+Prompt processing gathers 16 n-gram table rows per token as well (qwen4exp), 4096 rows for a 256-token ubatch, and
+waited for them when the ubatch was about to run. The server now hints each batch and the one after it when the
+batch is filled, so the rows of all but the first ubatch are read while earlier tokens are computed.
+---
+ tools/server/server-context.cpp | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f1dca832b..df8f3af15 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -4878,6 +4878,35 @@ private:
+ 
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 
++                    // hint the tokens of this batch and of the next one: the model can read what it needs for them (rows of a
++                    // table in a mapped file) while earlier tokens are computed
++                    if (n_tokens_cur > 0) {
++                        const int n_first = std::max<int>(0, (int) n_tokens_start - 8);
++                        const int n_last  = std::min<int>(slot.task->n_tokens(), slot.prompt.n_tokens() + n_batch);
++
++                        llama_tokens hint; // up to 8 tokens of history, then the tokens that are hinted
++                        hint.reserve(n_last - n_first);
++                        int n_prev = 0;
++                        for (int i = n_first; i < n_last; ++i) {
++                            const llama_token tok = input_tokens[i];
++                            if (tok == LLAMA_TOKEN_NULL) {
++                                if (i >= (int) n_tokens_start) {
++                                    break; // not text from here on
++                                }
++                                hint.clear(); // the history restarts after a chunk that is not text
++                                n_prev = 0;
++                                continue;
++                            }
++                            hint.push_back(tok);
++                            if (i < (int) n_tokens_start) {
++                                n_prev = (int) hint.size();
++                            }
++                        }
++                        if ((int) hint.size() > n_prev) {
++                            llama_model_prefetch_tokens(llama_get_model(ctx_tgt), hint.data(), n_prev, hint.data() + n_prev, (int32_t) hint.size() - n_prev);
++                        }
++                    }
++
+                     const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+-- 
+2.56.1
+

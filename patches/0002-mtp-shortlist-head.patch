@@ -1,18 +1,17 @@
-From db268f51fd7b3e22d2242ba6eadf5fe883c5f0ae Mon Sep 17 00:00:00 2001
+From eada9e02d1c143ec7a4d1041b46492642997077b Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 02:30:44 -0600
-Subject: [PATCH] qwen4exp : MTP head computes the logits of a token shortlist
- only
+Subject: [PATCH 1/5] qwen4exp : MTP head computes the logits of a token
+ shortlist only
 
 With LLAMA_MTP_SHORTLIST=<file of int32 token ids>, the MTP draft graph reads a copy of the listed rows of the output weight and scatters the logits into a full-vocab row of -inf. The draft head then proposes only listed tokens. Without the variable the graph is unchanged.
-
 ---
  src/models/models.h     |  22 +++++++
  src/models/qwen4exp.cpp | 142 +++++++++++++++++++++++++++++++++++++++-
  2 files changed, 163 insertions(+), 1 deletion(-)
 
 diff --git a/src/models/models.h b/src/models/models.h
-index c0ce9005f..bc98a2184 100644
+index c65c2216b..13d6e5d21 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -7,6 +7,7 @@
@@ -23,7 +22,7 @@ index c0ce9005f..bc98a2184 100644
  
  class llama_memory_hybrid_idx_context;
  
-@@ -3271,6 +3272,27 @@ struct llama_model_qwen4exp : public llama_model_base {
+@@ -3383,6 +3384,27 @@ struct llama_model_qwen4exp : public llama_model_base {
      };
  
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
@@ -50,9 +49,9 @@ index c0ce9005f..bc98a2184 100644
 +    mutable std::unique_ptr<mtp_shortlist> mtp_sl;
  };
  
- struct llama_model_qwen35moe : public llama_model_base {
+ // Qwen4 MoE backbone evaluated without memory, with the clef decision head
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 1c21d3060..80f8bc0a8 100644
+index 3a653fe38..3d55d3ad3 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -2,9 +2,12 @@
@@ -68,8 +67,8 @@ index 1c21d3060..80f8bc0a8 100644
  #include <cstring>
  
  // bad metadata must be catchable: GGML_ASSERT aborts the whole process
-@@ -336,6 +339,112 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
-     }
+@@ -375,6 +378,112 @@ llama_model::memory_layers llama_model_qwen4exp::get_memory_layers(const llama_m
+     return res;
  }
  
 +std::unique_ptr<llama_model_qwen4exp::mtp_shortlist> llama_model_qwen4exp::load_mtp_shortlist(const char * path) const {
@@ -181,7 +180,7 @@ index 1c21d3060..80f8bc0a8 100644
  std::unique_ptr<llm_graph_context> llama_model_qwen4exp::build_arch_graph(const llm_graph_params & params) const {
      if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
          return std::make_unique<graph_mtp>(params);
-@@ -682,7 +791,38 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -728,7 +837,38 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
      cb(cur, "result_norm", -1);
      res->t_embd = cur;
  

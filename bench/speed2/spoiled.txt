@@ -1,0 +1,9 @@
+# Rounds left out of report.py: measured while another program used the CPU. One label per line, then the reason. The rows stay in results.tsv.
+final2_deep_r1	other processes used 13 cores during the request (a build in another session)
+base_deep_r2	other processes used 9 cores during the request
+final2_r3	other processes used 0.4 to 3.9 cores during the round
+bsup_r2	other processes used 0.5 to 1.9 cores during the round
+final2_r4	other processes used 10 to 13 cores during chat and code
+final2_deep_r3	other processes used 11 cores during the request
+final3_full0_r1	stopped by hand during the last request: the server had started below the VRAM limit and ran at a third of its speed, like base_full0_r1
+base_full0_r1	started with 1,032 MiB of desktop VRAM in use and all experts on the card: below the VRAM limit, a third of the speed (kept as an example of that case)

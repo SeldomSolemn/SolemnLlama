@@ -1,7 +1,7 @@
-From 840d01298493bece33d63b2e9e9ebf99b17b4d15 Mon Sep 17 00:00:00 2001
+From 775fa7654cca98326d36e05039c849fd5863738f Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 02:49:18 -0600
-Subject: [PATCH] qwen4exp : copy the MTP shortlist logits into the compute
+Subject: [PATCH 2/5] qwen4exp : copy the MTP shortlist logits into the compute
  buffer
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] qwen4exp : copy the MTP shortlist logits into the compute
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 80f8bc0a8..70c3d5d5e 100644
+index 3d55d3ad3..e5e422db3 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -819,7 +819,9 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -865,7 +865,9 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
  
          // scatter into the -inf logits of the model: [1, n_short] rows -> [1, n_vocab]
          cur = ggml_set_rows(ctx0, sl->logits, ggml_reshape_2d(ctx0, cur, 1, cur->ne[0]), sl->ids);
