@@ -43,6 +43,24 @@ perplexity ratio is 0.0015 ± 0.0012. What changed: a newer upstream (Vulkan com
 read-ahead of the n-gram table, and a limit on a flash-attention scratch buffer. The method, the quality gates, the
 dead ends and what was not tested are in [`bench/speed2/RESULTS.md`](bench/speed2/RESULTS.md).
 
+### K/V cache below 4 bits, December 24
+
+Patches `0007`-`0011` add three cache types for `-ctk` and `-ctv` (`q2_kv`, `q3_kv`, `q4_kv`: 2.25, 3.25 and 4.25
+bits per value) and an F16 window of the most recent tokens beside them. Nothing changes until the types are chosen:
+the launcher still runs `q4_0`. Measured with the desktop holding 1.3 GiB of the card:
+
+| | `q4_0` | `q3_kv` | `q2_kv` keys, `q3_kv` values |
+|---|---|---|---|
+| Bytes per context token | 7,776 | 5,616 | 4,592 |
+| Log-perplexity against `q4_0` at 131,072 context (prose) | | +0.0005 ± 0.0009 | +0.0045 ± 0.0010 |
+| 131,072 context: expert layers kept in RAM | 2 | 1 | 0 |
+| A 103,803-token prompt there | 866 tok/s | 1,274 tok/s | 1,835 tok/s |
+| Largest context with every layer on the GPU | 90,112 | 114,688 | 131,072 |
+| Largest context with two expert layers in RAM | 131,072 | 163,840 | 192,512 |
+
+The measurements, the retrieval tests and what was not tested are in [`bench/kv/RESULTS.md`](bench/kv/RESULTS.md),
+the format and the experiments behind it in [`bench/kv/DESIGN.md`](bench/kv/DESIGN.md).
+
 This is one model on one card. Nothing here was tested on other hardware.
 
 ## Contents
@@ -54,6 +72,9 @@ This is one model on one card. Nothing here was tested on other hardware.
 | `patches/0002-…`, `0003-…` | Local: the MTP draft head computes logits for a token shortlist only (`LLAMA_MTP_SHORTLIST`). |
 | `patches/0004-…`, `0005-…` | Local: the rows of the n-gram table that the next tokens need are read in the background, ahead of the pass that uses them (`LLAMA_PREFETCH_TOKENS=0` switches it off). |
 | `patches/0006-…` | Local: flash attention no longer dequantizes the K/V cache into a scratch buffer that grows with the context depth (`GGML_VK_FA_SCRATCH_MAX_MIB`, 0 in this build). It cost about 208 MiB of VRAM after a 59,000-token prompt and bought no speed on this card. |
+| `patches/0007-…`, `0008-…` | Local: the K/V cache types `q2_kv`, `q3_kv` and `q4_kv` (CPU and Vulkan), and `LLAMA_IDX_CACHE_TYPE` for the type of the indexer keys (default: the type of `-ctk`). |
+| `patches/0009-…`, `0010-…` | Local: measuring tools for a K/V cache. `llama-kv-dump` and `llama-kv-eval` (built with the examples, which `build.sh` leaves off), and `LLAMA_KV_EMU`, which emulates a cache type with a full-precision window. |
+| `patches/0011-…` | Local: with one of the new types, the most recent cells are also kept as F16 and attention reads them from there (`LLAMA_KV_WINDOW=<cells>`, default 1/32 of the context between 1,024 and 4,096, 0 = off). |
 | `shortlist/ids-general-50k.bin` | The shortlist: 50,497 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin`, `ids-32k.bin` and `ids-64k.bin` are earlier lists that miss many everyday English words. |
 | `shortlist/ids-general-65k.bin` | The shortlist for Loyal's speed build: 64,901 sorted int32 token ids (`ids-32k.bin` plus every ASCII token with an id below 60,000). |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
@@ -145,6 +166,8 @@ upstream is not picked up automatically.
 - The shortlist covers English and code. For text mostly outside it, drafting is slower than no
   drafting (measured with `ids-32k.bin`: Chinese ~40%, Russian ~30%).
 - The shared shortlist logits buffer is only safe with one slot (`-np 1`).
+- With a `q2_kv`, `q3_kv` or `q4_kv` cache, a slot restored from a file reads its most recent tokens at the cache's
+  precision until the F16 window has filled again. These types were only run with one slot.
 
 ## Tried and left out
 

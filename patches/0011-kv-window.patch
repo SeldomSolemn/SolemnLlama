@@ -1,0 +1,1054 @@
+From 32fb4ce3f8fc588768223576900a02a97657f687 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 05:45:04 -0600
+Subject: [PATCH 11/11] llama, ggml: F16 window of the most recent cells next
+ to a q2_kv/q3_kv/q4_kv cache (LLAMA_KV_WINDOW)
+
+The rows of the last n cells written are kept as F16 in a small ring next to the quantized K/V cache. Flash
+attention reads a cell from the ring when its slot holds it and from the quantized cache otherwise
+(ggml_flash_attn_ext_set_kv_window; CPU and Vulkan, with and without K/V row lists). The cache still holds
+every cell, so state files, checkpoints and sequence operations are unchanged; a restored state starts with an
+empty ring.
+
+n is 1/32 of the cache, at least 1024 and at most 4096 cells, rounded down to a power of two.
+LLAMA_KV_WINDOW=<cells> sets it, 0 = none. The table of the slots ends with the lowest and the highest cell
+that the ring holds, so a read outside that range costs one compare.
+---
+ ggml/include/ggml.h                           |  12 ++
+ ggml/src/ggml-cpu/ops.cpp                     |  71 +++++++-
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  39 +++-
+ .../vulkan-shaders/flash_attn_base.glsl       |  25 +++
+ .../vulkan-shaders/flash_attn_dequant.glsl    |  49 +++++
+ ggml/src/ggml.c                               |  27 +++
+ src/llama-graph.cpp                           |  31 +++-
+ src/llama-graph.h                             |   8 +-
+ src/llama-kv-cache.cpp                        | 171 ++++++++++++++++++
+ src/llama-kv-cache.h                          |  36 ++++
+ src/models/qwen4exp.cpp                       |  13 +-
+ tests/test-backend-ops/attention.cpp          | 121 +++++++++++++
+ 12 files changed, 586 insertions(+), 17 deletions(-)
+
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 9835e699f..21de76012 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -2333,6 +2333,18 @@ extern "C" {
+             struct ggml_tensor * a,
+             int32_t              n_kv_max);
+ 
++    // K/V window: the rows of recently written cells of a quantized K/V cache, kept as F16 next to it.
++    // win_cells: I32 [n_win + 2], n_win a power of two: the cache cell that slot i holds, or -1, then two bounds
++    //            lo and hi: every cell that a slot holds is in [lo, hi), so that the other cells need no lookup.
++    // win:       F16, the K rows of slots 0 .. n_win (k->ne[0]*k->ne[2] elements each), then their V rows
++    //            (v->ne[0]*v->ne[2] each). Slot n_win is never read, writers use it for rows they drop.
++    // A cell c whose slot c % n_win holds c is read from win, every other cell from k and v.
++    // Needs k->ne[3] == v->ne[3] == 1. Pass NULL to remove the window.
++    GGML_API void ggml_flash_attn_ext_set_kv_window(
++            struct ggml_tensor * a,
++            struct ggml_tensor * win,
++            struct ggml_tensor * win_cells);
++
+     GGML_API void ggml_flash_attn_ext_set_sinks(
+             struct ggml_tensor * a,
+             struct ggml_tensor * sinks);
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index 0460cf6e4..3ff2a3681 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -8956,6 +8956,43 @@ void ggml_compute_forward_top_k(
+     }
+ }
+ 
++// K/V window of flash attention, see ggml_flash_attn_ext_set_kv_window
++struct ggml_fa_kv_window {
++    const ggml_fp16_t * k     = nullptr; // K rows of the slots
++    const ggml_fp16_t * v     = nullptr; // V rows of the slots
++    const int32_t     * cells = nullptr; // the cell each slot holds
++    int64_t n_win = 0;
++    int64_t lo    = 0;                   // the cells in the slots are in [lo, hi)
++    int64_t hi    = 0;
++    int64_t nk    = 0;                   // elements of one K row (all heads)
++    int64_t nv    = 0;
++
++    explicit ggml_fa_kv_window(const ggml_tensor * dst) {
++        const ggml_tensor * win       = dst->src[8];
++        const ggml_tensor * win_cells = dst->src[9];
++        if (!win || !win_cells) {
++            return;
++        }
++        n_win = ggml_nelements(win_cells) - 2;
++        nk    = dst->src[1]->ne[0]*dst->src[1]->ne[2];
++        nv    = dst->src[2]->ne[0]*dst->src[2]->ne[2];
++        k     = (const ggml_fp16_t *) win->data;
++        v     = k + nk*(n_win + 1);
++        cells = (const int32_t *) win_cells->data;
++        lo    = cells[n_win];
++        hi    = cells[n_win + 1];
++    }
++
++    // slot that holds the cell, or -1
++    int64_t slot(int64_t cell) const {
++        if (cell < lo || cell >= hi) {
++            return -1;
++        }
++        const int64_t s = cell & (n_win - 1);
++        return cells[s] == cell ? s : -1;
++    }
++};
++
+ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+         const ggml_compute_params * params,
+         ggml_tensor * dst,
+@@ -8970,6 +9007,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+     const ggml_tensor * mask  = dst->src[3];
+     const ggml_tensor * sinks = dst->src[4];
+     const ggml_tensor * kv_rows = dst->src[5];
++    const ggml_fa_kv_window kv_win(dst);
+     const ggml_tensor * bias      = dst->src[6];
+     const ggml_tensor * bias_idxs = dst->src[7];
+ 
+@@ -9104,8 +9142,19 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+ 
+             float s; // KQ value
+ 
+-            const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
+-            kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
++            const int64_t win_slot = kv_win.slot(ik1);
++
++            if (win_slot >= 0) {
++                const ggml_fp16_t * k_win = kv_win.k + win_slot*kv_win.nk + ik2*DK;
++                double sum = 0.0;
++                for (int64_t d = 0; d < DK; ++d) {
++                    sum += (double) GGML_CPU_FP16_TO_FP32(k_win[d]) * (double) pq[d];
++                }
++                s = (float) sum;
++            } else {
++                const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
++                kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
++            }
+ 
+             s = s*scale; // scale KQ value
+ 
+@@ -9135,7 +9184,9 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+             }
+ 
+             // V += v*expf(s - M)
+-            if (v->type == GGML_TYPE_F16) {
++            if (win_slot >= 0) {
++                ggml_vec_mad_f16_f32(DV, VKQ32, kv_win.v + win_slot*kv_win.nv + iv2*DV, vs);
++            } else if (v->type == GGML_TYPE_F16) {
+                 ggml_vec_mad_f16_f32(DV, VKQ32, (const ggml_fp16_t *) v_data, vs);
+             } else if (v_to_float) {
+                 v_to_float(v_data, V32, DV);
+@@ -9270,6 +9321,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+ 
+     // with kv_rows the loop runs over the mask columns and reads K/V rows through kv_rows
+     const ggml_tensor * kv_rows = dst->src[5];
++    const ggml_fa_kv_window kv_win(dst);
+     const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : nek1;
+ 
+     const ggml_tensor * bias      = dst->src[6];
+@@ -9386,7 +9438,13 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+             // Zero-pad the last tile so the GEMM always operates on KV_TILE_SZ columns
+             for (int tk = 0; tk < kv_tile; tk++) {
+                 const char * k_data = (const char *)k->data + kv_row(ic + tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
+-                if (k_type == GGML_TYPE_F16) {
++                const int64_t win_slot = kv_win.slot(kv_row(ic + tk));
++                if (win_slot >= 0) {
++                    const ggml_fp16_t * k_f16 = kv_win.k + win_slot*kv_win.nk + ik2*DK;
++                    for (int64_t dk = 0; dk < DK; dk++) {
++                        K_f32[dk * KV_TILE_SZ + tk] = GGML_CPU_FP16_TO_FP32(k_f16[dk]);
++                    }
++                } else if (k_type == GGML_TYPE_F16) {
+                     const ggml_fp16_t * k_f16 = (const ggml_fp16_t *)k_data;
+                     for (int64_t dk = 0; dk < DK; dk++) {
+                         K_f32[dk * KV_TILE_SZ + tk] = GGML_CPU_FP16_TO_FP32(k_f16[dk]);
+@@ -9463,7 +9521,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+             // Pack V tile to contiguous F32, zero-padded
+             for (int tk = 0; tk < kv_tile; tk++) {
+                 const char * v_data = (const char *)v->data + kv_row(ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
+-                if (v_type == GGML_TYPE_F16) {
++                const int64_t win_slot = kv_win.slot(kv_row(ic + tk));
++                if (win_slot >= 0) {
++                    ggml_cpu_fp16_to_fp32(kv_win.v + win_slot*kv_win.nv + iv2*DV, V32 + tk * DV, DV);
++                } else if (v_type == GGML_TYPE_F16) {
+                     ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)v_data, V32 + tk * DV, DV);
+                 } else if (v_type == GGML_TYPE_F32) {
+                     memcpy(V32 + tk * DV, v_data, DV * sizeof(float));
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 7bf440754..3be35b998 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2864,7 +2864,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             }
+             name = aligned ? "flash_attn_f32_f16_aligned" : "flash_attn_f32_f16";
+         }
+-        ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 10,
++        ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 12,
+                                 sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                 get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
+                                 !fa_ds, !fa_ds ? fa_sgs : 0);
+@@ -2923,7 +2923,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 else        { shader_data = flash_attn_f32_f16_f16acc_cm1_data; shader_size = flash_attn_f32_f16_f16acc_cm1_len; }
+                 name = aligned ? "flash_attn_f32_f16_aligned_cm1" : "flash_attn_f32_f16_cm1";
+             }
+-            ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 10,
++            ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 12,
+                                     sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                     get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
+                                     !fa_ds, !fa_ds ? fa_sgs : 0);
+@@ -2969,7 +2969,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 shader_size = kv_rows ? flash_attn_f32_f16_f16acc_cm2_rows_len  : flash_attn_f32_f16_f16acc_cm2_len;
+                 name = aligned ? "flash_attn_f32_f16_aligned_f16acc_cm2" : "flash_attn_f32_f16_f16acc_cm2";
+             }
+-            ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 10,
++            ggml_vk_create_pipeline(device, fa.second, name, shader_size, shader_data, "main", 12,
+                                     sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                     get_fa_spec_constants(fa.first), aligned ? Bc : 1, true, false, 0);
+         }
+@@ -11113,6 +11113,9 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     uint32_t N = neq1;
+     const ggml_tensor * kv_rows = dst->src[5];
+     const uint32_t KV = kv_rows ? kv_rows->ne[0] : nek1;
++    // K/V window (ggml_flash_attn_ext_set_kv_window): the shaders read it in dequantize4, so K and V stay quantized
++    const ggml_tensor * kv_win       = dst->src[8];
++    const ggml_tensor * kv_win_cells = dst->src[9];
+ 
+     GGML_ASSERT(ne0 == HSV);
+     GGML_ASSERT(ne2 == N);
+@@ -11201,7 +11204,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+                                   v->nb[1] != (uint64_t)HSV * ggml_type_size(v->type)) &&
+                                  (HSK % 8) == 0 && (HSV % 8) == 0);
+     // if row lists would read each quantized cache cell 4+ times on average, dequantize the whole cache instead
+-    const bool dequant_cache = kv_rows && !rows_compact && k_quant && v_quant &&
++    const bool dequant_cache = kv_rows && !rows_compact && k_quant && v_quant && !kv_win &&
+                                (uint64_t)neq3 * std::min<int64_t>(KV, nek1) >= 4 * (uint64_t)nek1 * nek3;
+     // rows per head in the f16 scratch
+     const uint32_t kv_scratch_rows = dequant_cache ? (uint32_t)nek1 : KV;
+@@ -11232,7 +11235,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
+     // Query reuse must cover the conversion and synchronization cost.
+     const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
+-    const bool use_dequant_kv = (dequant_cache || (((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64)) &&
++    const bool use_dequant_kv = !kv_win && (dequant_cache || (((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64)) &&
+                                 is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
+                                 k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
+                                 k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
+@@ -11680,6 +11683,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     vk_subbuffer bias_idxs_buf = bias_idxs ? ggml_vk_tensor_subbuffer(ctx, bias_idxs) : q_buf;
+     vk_subbuffer mask_opt_buf = use_mask_opt ? ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0) : q_buf;
+     vk_subbuffer indices_buf = kv_rows ? ggml_vk_tensor_subbuffer(ctx, kv_rows) : q_buf;
++    vk_subbuffer kv_win_buf       = kv_win ? ggml_vk_tensor_subbuffer(ctx, kv_win)       : q_buf;
++    vk_subbuffer kv_win_cells_buf = kv_win ? ggml_vk_tensor_subbuffer(ctx, kv_win_cells) : q_buf;
+     if (use_sparse) {
+         indices_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0);
+     }
+@@ -11745,6 +11750,14 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     }
+ 
+     uint32_t mask_n_head_log2 = ((sinks != nullptr) << 24) | n_head_log2;
++    if (kv_win) {
++        // bit 25: K/V window, bits 26..30: log2 of its slot count (the slots are followed by two bounds)
++        uint32_t n_win_log2 = 0;
++        while ((int64_t(1) << n_win_log2) < ggml_nelements(kv_win_cells) - 2) {
++            n_win_log2++;
++        }
++        mask_n_head_log2 |= (1u << 25) | (n_win_log2 << 26);
++    }
+ 
+     if (use_mask_opt)
+     {
+@@ -11881,7 +11894,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ 
+         vk_subbuffer split_k_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_split_k, 0);
+         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+-                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, split_k_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf},
++                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, split_k_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf, kv_win_buf, kv_win_cells_buf},
+                                     pc, { dispatch_x, workgroups_y, workgroups_z });
+ 
+         ggml_vk_sync_buffers(ctx, subctx);
+@@ -11896,7 +11909,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             workgroups_x *= pipeline->wg_denoms[0];
+         }
+         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+-                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, dst_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf},
++                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, dst_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf, kv_win_buf, kv_win_cells_buf},
+                                     pc, { workgroups_x, workgroups_y, workgroups_z });
+     }
+ 
+@@ -20100,6 +20113,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+                     ((uint64_t)ggml_nelements(op->src[6]) > UINT32_MAX || (uint64_t)ggml_nelements(op->src[7]) > UINT32_MAX)) {
+                     return false;
+                 }
++                if (op->src[8] || op->src[9]) {
++                    // K/V window: read by the kernels of the K/V cache types only
++                    const ggml_tensor * win = op->src[8], * win_cells = op->src[9];
++                    // the shader takes the cell from the block index: the heads of a cell have to be adjacent (cache layout)
++                    auto cell_major = [](const ggml_tensor * t) { return t->nb[1] == t->nb[2]*(size_t)t->ne[2]; };
++                    if (!win || !win_cells || !ggml_vk_is_kv_type(op->src[1]->type) || !ggml_vk_is_kv_type(op->src[2]->type) ||
++                        !cell_major(op->src[1]) || !cell_major(op->src[2]) ||
++                        win->type != GGML_TYPE_F16 || win_cells->type != GGML_TYPE_I32 ||
++                        (uint64_t)ggml_nelements(win) > UINT32_MAX || ggml_nelements(win_cells) - 2 > (int64_t(1) << 30)) {
++                        return false;
++                    }
++                }
+                 if (const ggml_tensor * kv_rows = op->src[5]) {
+                     const ggml_tensor * mask = op->src[3];
+                     if (kv_rows->type != GGML_TYPE_I32 || !ggml_is_contiguous(kv_rows) ||
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+index f5bbf8271..4202c4578 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+@@ -101,6 +101,20 @@ layout (binding = 7) readonly buffer KI {int32_t data_kv_indices[];};
+ layout (binding = 8) readonly buffer BT {float data_bias_table[];};
+ layout (binding = 9) readonly buffer BI {int32_t data_bias_idx[];};
+ 
++// K/V window (ggml_flash_attn_ext_set_kv_window): f16 rows of recently written cells, and the cell each slot holds,
++// followed by two bounds: the cells in the slots are in [lo, hi).
++// p.mask_n_head_log2 bit 25 says it is bound, bits 26..30 hold log2 of the slot count.
++layout (binding = 10) readonly buffer KW4 {f16vec4 data_kv_win4[];};
++layout (binding = 11) readonly buffer KWC {int32_t data_kv_win_cells[];};
++#define FA_KV_WINDOW
++#define KV_WIN_ENABLE_BIT (1u << 25)
++// The blocks of K and of V that may be in the window: the first one, counted from the start of the cache tensor, and
++// their number, 0 without a window. One compare then sends every other block to the quantized cache. Set by init_indices().
++uint kv_win_k_lo = 0u;
++uint kv_win_k_span = 0u;
++uint kv_win_v_lo = 0u;
++uint kv_win_v_span = 0u;
++
+ // Use -FLT_MAX/2 rather than -inf to reduce the possibility of NaNs, e.g. when computing Mold-M.
+ #define NEG_FLT_MAX_OVER_2 uintBitsToFloat(0xFEFFFFFF)
+ // Lowest finite f16, mask value for inactive sparse KV slots
+@@ -237,6 +251,17 @@ void init_indices()
+     q_stride = p.gqa_ratio > 1 ? (p.nb02 / 4) : p.nb01;
+     k_stride = p.nb11;
+     v_stride = p.nb21;
++
++    if ((p.mask_n_head_log2 & KV_WIN_ENABLE_BIT) != 0u) {
++        // the cells that the slots hold are in [lo, hi), the two numbers after the slots
++        const uint n_win = 1u << ((p.mask_n_head_log2 >> 26) & 31u);
++        const uint lo    = uint(data_kv_win_cells[n_win]);
++        const uint span  = uint(data_kv_win_cells[n_win + 1u]) - lo;
++        kv_win_k_lo   = lo * k_stride;
++        kv_win_k_span = span * k_stride;
++        kv_win_v_lo   = lo * v_stride;
++        kv_win_v_span = span * v_stride;
++    }
+     // When using grouped query attention, all rows use the same mask (stride 0).
+     // "p.gqa_ratio >> 16" is just a roundabout way of writing zero
+     // that prevents the compiler from folding the "&" through the select
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+index 8dae3fa8e..8d29218fa 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+@@ -149,7 +149,56 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
+ #define FA_DEQUANT4_BF16(BUF) \
+     return FLOAT_TYPEV4(bf16_to_fp32(uvec4(BUF.data[(a_offset + ib) / 4])));
+ 
++#ifdef FA_KV_WINDOW
++// K/V window, flash attention only. g is the block index from the start of the cache tensor, stride the blocks of
++// one cell, plane the first element of this tensor's rows in the window. True if the cell's slot holds it.
++// The caller has checked that the block is in the range of the cells that the slots hold.
++bool fa_kv_window_type(uint t) {
++    return t == GGML_TYPE_Q2_KV || t == GGML_TYPE_Q3_KV || t == GGML_TYPE_Q4_KV;
++}
++
++bool fa_kv_window4(uint g, uint iqs, uint stride, uint plane, out FLOAT_TYPEV4 res) {
++    const uint n_win = 1u << ((p.mask_n_head_log2 >> 26) & 31u);
++    // the blocks of a cell are a power of two for the usual head sizes and counts: no division then
++    uint cell;
++    uint blk;
++    if ((stride & (stride - 1u)) == 0u) {
++        cell = g >> uint(findMSB(stride));
++        blk  = g & (stride - 1u);
++    } else {
++        cell = g / stride;
++        blk  = g - cell * stride;
++    }
++    const uint slot = cell & (n_win - 1u);
++    if (uint(data_kv_win_cells[slot]) != cell) {
++        return false;
++    }
++    res = FLOAT_TYPEV4(data_kv_win4[(plane + (slot * stride + blk) * QUANT_K_KV + iqs) / 4u]);
++    return true;
++}
++#endif
++
+ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
++#ifdef FA_KV_WINDOW
++    // the type test is decided when the kernel is built: other types pay nothing. Most blocks are older than the
++    // window and leave after one compare (the spans are 0 without a window).
++    if (binding_idx == BINDING_IDX_K) {
++        if (fa_kv_window_type(FaTypeK) && a_offset + ib - kv_win_k_lo < kv_win_k_span) {
++            FLOAT_TYPEV4 w;
++            if (fa_kv_window4(a_offset + ib, iqs, k_stride, 0u, w)) {
++                return w;
++            }
++        }
++    } else {
++        if (fa_kv_window_type(FaTypeV) && a_offset + ib - kv_win_v_lo < kv_win_v_span) {
++            const uint n_win = 1u << ((p.mask_n_head_log2 >> 26) & 31u);
++            FLOAT_TYPEV4 w;
++            if (fa_kv_window4(a_offset + ib, iqs, v_stride, (n_win + 1u) * k_stride * QUANT_K_KV, w)) {
++                return w;
++            }
++        }
++    }
++#endif
+     if (binding_idx == BINDING_IDX_K) {
+         switch (FaTypeK) {
+             case GGML_TYPE_F32:  FA_DEQUANT4_F32 (k_packed_f32)
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index ad9d4fe4b..acdce3e28 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -5680,6 +5680,33 @@ void ggml_flash_attn_ext_set_n_kv_max(
+     ggml_set_op_params_i32(a, 4, n_kv_max);
+ }
+ 
++void ggml_flash_attn_ext_set_kv_window(
++        struct ggml_tensor * a,
++        struct ggml_tensor * win,
++        struct ggml_tensor * win_cells) {
++    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
++
++    if (!win) {
++        a->src[8] = NULL;
++        a->src[9] = NULL;
++        return;
++    }
++
++    const struct ggml_tensor * k = a->src[1];
++    const struct ggml_tensor * v = a->src[2];
++
++    GGML_ASSERT(win_cells && win_cells->type == GGML_TYPE_I32 && ggml_is_contiguous(win_cells));
++    const int64_t n_win = ggml_nelements(win_cells) - 2; // the slots, then the two bounds
++    GGML_ASSERT(n_win > 0 && (n_win & (n_win - 1)) == 0);
++
++    GGML_ASSERT(win->type == GGML_TYPE_F16 && ggml_is_contiguous(win));
++    GGML_ASSERT(k->ne[3] == 1 && v->ne[3] == 1);
++    GGML_ASSERT(ggml_nelements(win) == (k->ne[0]*k->ne[2] + v->ne[0]*v->ne[2])*(n_win + 1));
++
++    a->src[8] = win;
++    a->src[9] = win_cells;
++}
++
+ void ggml_flash_attn_ext_set_sinks(
+         struct ggml_tensor * a,
+         struct ggml_tensor * sinks) {
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 21967fd74..e30eada26 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -756,6 +756,11 @@ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
+         mctx->set_input_v_idxs(self_v_idxs, ubatch);
+     }
+ 
++    // the K/V window takes the cells of the batch only when the graph writes their rows into it and reads them
++    if (self_win_idxs && self_win_idxs->buffer && self_win_cells && self_win_cells->buffer) {
++        mctx->set_input_win(self_win_idxs, self_win_cells, ubatch);
++    }
++
+     // the mask is left unallocated when the graph only stores K/V without attending
+     // (e.g. DFlash's KV-injection pass)
+     if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
+@@ -1317,6 +1322,11 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
+     mctx->get_attn()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+     mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
+ 
++    // the K/V window takes the cells of the batch only when the graph writes their rows into it and reads them
++    if (inp_attn->self_win_idxs && inp_attn->self_win_idxs->buffer && inp_attn->self_win_cells && inp_attn->self_win_cells->buffer) {
++        mctx->get_attn()->set_input_win(inp_attn->self_win_idxs, inp_attn->self_win_cells, ubatch);
++    }
++
+     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
+ 
+@@ -3365,7 +3375,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+                float   kq_scale,
+                  int   il,
+          ggml_tensor * k_scale,
+-         ggml_tensor * v_scale) const {
++         ggml_tensor * v_scale,
++         ggml_tensor * kv_win,
++         ggml_tensor * kv_win_cells) const {
+     const bool v_trans = v->nb[1] > v->nb[2];
+ 
+     // split the batch into streams if needed
+@@ -3420,6 +3432,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+ 
+         ggml_flash_attn_ext_set_bias(cur, bias, bias_idxs);
+         ggml_flash_attn_ext_set_sinks(cur, sinks);
++        if (kv_win && kv_win_cells) {
++            // the window is addressed by cache cell, so K and V must be the cache itself, not rows gathered from it
++            GGML_ASSERT(!llama_kv_cache::tensor_in_file(k) && !llama_kv_cache::tensor_in_file(v));
++            ggml_flash_attn_ext_set_kv_window(cur, kv_win, kv_win_cells);
++        }
+         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
+         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
+         ggml_prec_set_acc(cur, GGML_PREC_F32);
+@@ -3633,6 +3650,10 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+         inp->self_k_idxs = mctx_cur->build_input_k_idxs(ctx0, ubatch);
+         inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
+ 
++        if (cparams.flash_attn && !cparams.training) {
++            mctx_cur->build_input_win(ctx0, ubatch, inp->self_win_idxs, inp->self_win_cells);
++        }
++
+         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
+     }
+ 
+@@ -3717,6 +3738,7 @@ ggml_tensor * llm_graph_context::build_attn(
+     ggml_tensor * v;
+ 
+     ggml_tensor * kv_rows = inp->self_attn_mask.rows;
++    ggml_tensor * kv_win  = nullptr;
+ 
+     if (cparams.training) {
+         GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
+@@ -3755,12 +3777,17 @@ ggml_tensor * llm_graph_context::build_attn(
+             ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
+             ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+         }
++
++        // K/V window: the rows of the batch are kept as F16 too and attention reads them from there
++        if (inp->self_win_idxs && (kv_win = mctx_cur->get_win(il)) != nullptr) {
++            mctx_cur->cpy_win(ctx0, gf, k_cur, v_cur, inp->self_win_idxs, il);
++        }
+     }
+ 
+     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+ 
+     ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
+-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il), kv_win, kv_win ? inp->self_win_cells : nullptr);
+     cb(cur, "kqv_out", il);
+ 
+     if (inp->self_v_rot[il]) {
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4b4ab839d..77b764189 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -441,6 +441,10 @@ public:
+     ggml_tensor * self_k_idxs = nullptr; // I64 [n_batch]
+     ggml_tensor * self_v_idxs = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
+ 
++    // K/V window of the cache (see llama_kv_cache::get_n_win), nullptr without one
++    ggml_tensor * self_win_idxs  = nullptr; // I64 [n_batch]
++    ggml_tensor * self_win_cells = nullptr; // I32 [n_win + 2]
++
+     llm_attn_mask self_attn_mask;
+ 
+     // note: assumes v_rot^2 == I
+@@ -1391,7 +1395,9 @@ struct llm_graph_context {
+                   float   kq_scale,
+                     int   il,
+             ggml_tensor * k_scale = nullptr,
+-            ggml_tensor * v_scale = nullptr) const;
++            ggml_tensor * v_scale = nullptr,
++            ggml_tensor * kv_win = nullptr,        // K/V window, see ggml_flash_attn_ext_set_kv_window
++            ggml_tensor * kv_win_cells = nullptr) const;
+ 
+     void build_attn_gather_file_kv(ggml_tensor *& k, ggml_tensor *& v, ggml_tensor *& kv_rows) const;
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 94813ca19..9fc55fcdf 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -107,6 +107,27 @@ llama_kv_cache::llama_kv_cache(
+         }
+     }
+ 
++    // K/V window: only next to the K/V cache types, whose flash attention kernels read it
++    {
++        auto is_kv_type = [](ggml_type t) { return t == GGML_TYPE_Q2_KV || t == GGML_TYPE_Q3_KV || t == GGML_TYPE_Q4_KV; };
++        if (is_kv_type(type_k) && is_kv_type(type_v) && !v_trans && n_stream == 1 && !is_indexer && !other && (mmap_dir == nullptr || mmap_dir[0] == '\0')) {
++            // 1/32 of the cache, between 1024 and 4096 cells: a larger window only measured better from about 131k cells on
++            uint32_t want = std::min<uint32_t>(std::max<uint32_t>(kv_size/32, 1024), 4096);
++            if (const char * env = getenv("LLAMA_KV_WINDOW")) {
++                want = (uint32_t) std::max(0, atoi(env));
++            }
++            // a power of two, not larger than the cache
++            while (want > 0 && (want & (want - 1)) != 0) {
++                want &= want - 1;
++            }
++            while (want > kv_size) {
++                want /= 2;
++            }
++            n_win = want;
++            win_cells.assign(n_win, -1);
++        }
++    }
++
+     const uint32_t n_layer = hparams.n_layer_all;
+ 
+     // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
+@@ -277,6 +298,12 @@ llama_kv_cache::llama_kv_cache(
+         map_layer_ids[il] = layers.size();
+ 
+         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
++
++        if (n_win > 0 && has_k && has_v && !in_file) {
++            ggml_tensor * win = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, (int64_t) (n_embd_k_gqa + n_embd_v_gqa)*(n_win + 1));
++            ggml_format_name(win, "cache_%swin_l%d", name_tag, il);
++            layers.back().win = win;
++        }
+     }
+ 
+     if (reuse) {
+@@ -382,6 +409,20 @@ llama_kv_cache::llama_kv_cache(
+                 (float)(memory_size_k + memory_size_v) / (1024.0f * 1024.0f), kv_size, (int) layers.size(), n_seq_max, n_stream,
+                 ggml_type_name(type_k), (float)memory_size_k / (1024.0f * 1024.0f),
+                 ggml_type_name(type_v), (float)memory_size_v / (1024.0f * 1024.0f));
++
++        size_t memory_size_win = 0;
++        for (const auto & layer : layers) {
++            memory_size_win += layer.win ? ggml_nbytes(layer.win) : 0;
++        }
++        if (memory_size_win == 0) {
++            // a cache of keys alone (the indexer's) has no window
++            n_win = 0;
++            win_cells.clear();
++        }
++
++        if (n_win > 0) {
++            LLAMA_LOG_INFO("%s: F16 window of the last %u cells: %7.2f MiB\n", __func__, n_win, (float)memory_size_win / (1024.0f * 1024.0f));
++        }
+     }
+ 
+     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
+@@ -547,6 +588,8 @@ void llama_kv_cache::clear(bool data) {
+         v_heads[s] = 0;
+     }
+ 
++    win_reset();
++
+     if (data) {
+         for (auto & [_, buf] : ctxs_bufs) {
+ #if defined(__linux__) || defined(__APPLE__)
+@@ -1054,6 +1097,9 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
+ 
+         LLAMA_LOG_DEBUG("%s: applying K-shift\n", __func__);
+ 
++        // the shift rewrites the K rows of the cache, the window rows are stale after it
++        win_reset();
++
+         // apply K-shift if needed
+         if (hparams.rope_type != LLAMA_ROPE_TYPE_NONE &&
+                 std::any_of(layers.begin(), layers.end(), [&](const auto & layer) {
+@@ -1306,6 +1352,111 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+     return res;
+ }
+ 
++void llama_kv_cache::win_reset() const {
++    std::fill(win_cells.begin(), win_cells.end(), -1);
++}
++
++void llama_kv_cache::win_release(const slot_info & sinfo) const {
++    if (n_win == 0 || sinfo.empty()) {
++        return;
++    }
++
++    for (const auto idx : sinfo.idxs[0]) {
++        int32_t & cell = win_cells[idx & (n_win - 1)];
++        if (cell == (int32_t) idx) {
++            cell = -1;
++        }
++    }
++}
++
++ggml_tensor * llama_kv_cache::get_win(int32_t il) const {
++    if (n_win == 0) {
++        return nullptr;
++    }
++
++    return layers[map_layer_ids.at(il)].win;
++}
++
++void llama_kv_cache::build_input_win(ggml_context * ctx, const llama_ubatch & ubatch, ggml_tensor *& win_idxs, ggml_tensor *& win_cells_t) const {
++    win_idxs    = nullptr;
++    win_cells_t = nullptr;
++
++    if (n_win == 0) {
++        return;
++    }
++
++    win_idxs = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, ubatch.n_tokens);
++    ggml_set_input(win_idxs);
++    ggml_set_name(win_idxs, "attn_inp_win_idxs");
++
++    // the slots, then the bounds of the cells they hold
++    win_cells_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_win + 2);
++    ggml_set_input(win_cells_t);
++    ggml_set_name(win_cells_t, "attn_inp_win_cells");
++}
++
++void llama_kv_cache::set_input_win(ggml_tensor * win_idxs, ggml_tensor * win_cells_t, const llama_ubatch * ubatch, const slot_info & sinfo) const {
++    GGML_ASSERT(n_win > 0 && sinfo.n_stream() == 1);
++    GGML_ASSERT(ubatch->n_tokens == (int64_t) sinfo.size());
++
++    GGML_ASSERT(ggml_backend_buffer_is_host(win_idxs->buffer));
++    GGML_ASSERT(ggml_backend_buffer_is_host(win_cells_t->buffer));
++
++    const auto & idxs = sinfo.idxs[0];
++
++    // the cells of a batch are distinct. where two of them share a slot the later one keeps it
++    for (const auto idx : idxs) {
++        win_cells[idx & (n_win - 1)] = (int32_t) idx;
++    }
++
++    // the rows of the others go to the spare slot, which is never read
++    int64_t * data = (int64_t *) win_idxs->data;
++    for (size_t i = 0; i < idxs.size(); ++i) {
++        const uint32_t slot = idxs[i] & (n_win - 1);
++        data[i] = win_cells[slot] == (int32_t) idxs[i] ? slot : n_win;
++    }
++
++    int32_t lo = INT32_MAX;
++    int32_t hi = 0;
++    for (const int32_t cell : win_cells) {
++        if (cell >= 0) {
++            lo = std::min(lo, cell);
++            hi = std::max(hi, cell + 1);
++        }
++    }
++
++    int32_t * cells = (int32_t *) win_cells_t->data;
++    memcpy(cells, win_cells.data(), n_win*sizeof(int32_t));
++    cells[n_win]     = hi > 0 ? lo : 0;
++    cells[n_win + 1] = hi;
++}
++
++void llama_kv_cache::cpy_win(ggml_context * ctx, ggml_cgraph * gf, ggml_tensor * k_cur, ggml_tensor * v_cur, ggml_tensor * win_idxs, int32_t il) const {
++    ggml_tensor * win = get_win(il);
++    if (!win || !win_idxs) {
++        return;
++    }
++
++    const int64_t n_embd_k = k_cur->ne[0]*k_cur->ne[1];
++    const int64_t n_embd_v = v_cur->ne[0]*v_cur->ne[1];
++    const int64_t n_tokens = k_cur->ne[2];
++
++    GGML_ASSERT(ggml_nelements(win) == (n_embd_k + n_embd_v)*(n_win + 1));
++    GGML_ASSERT(ggml_row_size(k_cur->type, k_cur->ne[0]) == k_cur->nb[1]);
++    GGML_ASSERT(ggml_row_size(v_cur->type, v_cur->ne[0]) == v_cur->nb[1]);
++
++    k_cur = ggml_view_2d(ctx, k_cur, n_embd_k, n_tokens, k_cur->nb[2], 0);
++    v_cur = ggml_view_2d(ctx, v_cur, n_embd_v, n_tokens, v_cur->nb[2], 0);
++
++    const size_t es = ggml_type_size(win->type);
++
++    ggml_tensor * win_k = ggml_view_2d(ctx, win, n_embd_k, n_win + 1, n_embd_k*es, 0);
++    ggml_tensor * win_v = ggml_view_2d(ctx, win, n_embd_v, n_win + 1, n_embd_v*es, n_embd_k*(n_win + 1)*es);
++
++    ggml_build_forward_expand(gf, ggml_set_rows(ctx, win_k, k_cur, win_idxs));
++    ggml_build_forward_expand(gf, ggml_set_rows(ctx, win_v, v_cur, win_idxs));
++}
++
+ void llama_kv_cache::emu_requant(const slot_info & sinfo) {
+     if (!emu || sinfo.empty()) {
+         return;
+@@ -3067,6 +3218,9 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
+     auto & cells = v_cells[strm];
+ 
++    // the rows read here go to the cache alone
++    win_reset();
++
+     // batch the scatter reads per contiguous run of destination indices
+     // from inclusive, to exclusive - same convention as cell_ranges_t
+     // contiguous cells yield a single run covering the whole block
+@@ -3405,6 +3559,7 @@ bool llama_kv_cache_context::apply() {
+     }
+ 
+     kv->emu_requant(sinfos[i_cur]);
++    kv->win_release(sinfos[i_cur]);
+     kv->apply_ubatch(sinfos[i_cur], ubatches[i_cur]);
+     n_kv      = kv->get_n_kv(sinfos[i_cur]);
+     n_kv_rows = kv->get_n_kv_rows(ubatches[i_cur]);
+@@ -3462,6 +3617,22 @@ ggml_tensor * llama_kv_cache_context::cpy_v(ggml_context * ctx, ggml_tensor * v_
+     return kv->cpy_v(ctx, v_cur, v_idxs, il, sinfos[i_cur]);
+ }
+ 
++ggml_tensor * llama_kv_cache_context::get_win(int32_t il) const {
++    return kv->get_win(il);
++}
++
++void llama_kv_cache_context::build_input_win(ggml_context * ctx, const llama_ubatch & ubatch, ggml_tensor *& win_idxs, ggml_tensor *& win_cells) const {
++    kv->build_input_win(ctx, ubatch, win_idxs, win_cells);
++}
++
++void llama_kv_cache_context::set_input_win(ggml_tensor * win_idxs, ggml_tensor * win_cells, const llama_ubatch * ubatch) const {
++    kv->set_input_win(win_idxs, win_cells, ubatch, sinfos[i_cur]);
++}
++
++void llama_kv_cache_context::cpy_win(ggml_context * ctx, ggml_cgraph * gf, ggml_tensor * k_cur, ggml_tensor * v_cur, ggml_tensor * win_idxs, int32_t il) const {
++    kv->cpy_win(ctx, gf, k_cur, v_cur, win_idxs, il);
++}
++
+ ggml_tensor * llama_kv_cache_context::build_input_k_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const {
+     return kv->build_input_k_idxs(ctx, ubatch);
+ }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 649645027..ddc42f503 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -248,6 +248,26 @@ public:
+     // test hook, see LLAMA_KV_EMU in the constructor
+     void emu_requant(const slot_info & sinfo);
+ 
++    //
++    // K/V window: next to a cache of the K/V cache types (q2_kv, q3_kv, q4_kv) the rows of the n_win most recently
++    // written cells are kept as F16 too, and flash attention reads those cells from there (LLAMA_KV_WINDOW)
++    //
++
++    uint32_t get_n_win() const { return n_win; }
++
++    // the window tensor of a layer (see ggml_flash_attn_ext_set_kv_window), nullptr without a window
++    ggml_tensor * get_win(int32_t il) const;
++
++    // graph inputs: the window slot of each token of the batch (I64) and the cell of each slot with their bounds (I32)
++    void build_input_win(ggml_context * ctx, const llama_ubatch & ubatch, ggml_tensor *& win_idxs, ggml_tensor *& win_cells) const;
++    void set_input_win(ggml_tensor * win_idxs, ggml_tensor * win_cells, const llama_ubatch * ubatch, const slot_info & sinfo) const;
++
++    // the nodes that write the K and V rows of the batch into the window of a layer, they have to run before its attention
++    void cpy_win(ggml_context * ctx, ggml_cgraph * gf, ggml_tensor * k_cur, ggml_tensor * v_cur, ggml_tensor * win_idxs, int32_t il) const;
++
++    // the cells of a batch are about to be written: their slots hold stale rows until set_input_win claims them again
++    void win_release(const slot_info & sinfo) const;
++
+     //
+     // input API
+     //
+@@ -310,6 +330,9 @@ private:
+ 
+         ggml_tensor * k_rot = nullptr;
+         ggml_tensor * v_rot = nullptr;
++
++        // K/V window: F16 rows of n_win + 1 slots, K rows first
++        ggml_tensor * win = nullptr;
+     };
+ 
+     bool v_trans = true;  // the value tensor is transposed
+@@ -322,6 +345,13 @@ private:
+ 
+     const bool is_indexer = false;
+ 
++    // K/V window, env: LLAMA_KV_WINDOW (slots, a power of two, 0 = none; default 1/32 of the cache, 1024 to 4096)
++    uint32_t n_win = 0;
++    // the cell each slot holds, -1 = none
++    mutable std::vector<int32_t> win_cells;
++    // forget what the slots hold: cache rows were written behind the window
++    void win_reset() const;
++
+     // env: LLAMA_KV_EMU (test hook)
+     bool      emu        = false;
+     ggml_type emu_type_k = GGML_TYPE_F16;
+@@ -484,6 +514,12 @@ public:
+     ggml_tensor * cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * k_idxs, int32_t il) const;
+     ggml_tensor * cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * v_idxs, int32_t il) const;
+ 
++    // K/V window, see llama_kv_cache
++    ggml_tensor * get_win(int32_t il) const;
++    void build_input_win(ggml_context * ctx, const llama_ubatch & ubatch, ggml_tensor *& win_idxs, ggml_tensor *& win_cells) const;
++    void set_input_win(ggml_tensor * win_idxs, ggml_tensor * win_cells, const llama_ubatch * ubatch) const;
++    void cpy_win(ggml_context * ctx, ggml_cgraph * gf, ggml_tensor * k_cur, ggml_tensor * v_cur, ggml_tensor * win_idxs, int32_t il) const;
++
+     // create destination indices for each head of the current batch for where it would be written in the KV cache
+     // the indices address the global KV cache (not per stream) - this is not relevant for the user of this API, but
+     //   helps understand the implementation logic of cpy_k and cpy_v
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index ca8144136..0df6dd76b 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1423,6 +1423,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+     }
+ 
++    // K/V window: the rows of the batch are kept as F16 too and attention reads them from there
++    ggml_tensor * kv_win       = inp->self_win_idxs ? mctx_cur->get_win(il) : nullptr;
++    ggml_tensor * kv_win_cells = kv_win ? inp->self_win_cells : nullptr;
++    if (kv_win) {
++        mctx_cur->cpy_win(ctx0, gf, k_cur, v_cur, inp->self_win_idxs, il);
++    }
++
+     ggml_tensor * q = q_cur;
+     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+@@ -1442,7 +1449,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+         q = ggml_pad(ctx0, q, 0, 0, n_group*sel_rows->ne[1] - n_tokens, 0);
+         cb(q, "q_qsa", il);
+ 
+-        cur = build_attn_mha(q, k, v, sel, sel_rows, nullptr, nullptr, nullptr, nullptr, 0, kq_scale, il);
++        cur = build_attn_mha(q, k, v, sel, sel_rows, nullptr, nullptr, nullptr, nullptr, 0, kq_scale, il,
++                nullptr, nullptr, kv_win, kv_win_cells);
+         cur = ggml_view_2d(ctx0, cur, cur->ne[0], n_tokens, cur->nb[1], 0);
+     } else {
+         // the selection replaces the kq_mask: split it into the streams of the K view
+@@ -1451,7 +1459,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+         sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
+         cb(sel, "kq_mask_qsa", il);
+ 
+-        cur = build_attn_mha(q, k, v, sel, nullptr, nullptr, nullptr, nullptr, nullptr, n_sel, kq_scale, il);
++        cur = build_attn_mha(q, k, v, sel, nullptr, nullptr, nullptr, nullptr, nullptr, n_sel, kq_scale, il,
++                nullptr, nullptr, kv_win, kv_win_cells);
+     }
+     cb(cur, "kqv_out", il);
+ 
+diff --git a/tests/test-backend-ops/attention.cpp b/tests/test-backend-ops/attention.cpp
+index 3f239fe60..8512ed43f 100644
+--- a/tests/test-backend-ops/attention.cpp
++++ b/tests/test-backend-ops/attention.cpp
+@@ -498,6 +498,59 @@ struct test_flash_attn_ext_swa : public test_flash_attn_ext {
+     }
+ };
+ 
++// appends the bounds of the cells in the slots of a K/V window: [lo, hi)
++static void fa_kv_window_add_bounds(std::vector<int32_t> & cells) {
++    int32_t lo = INT32_MAX;
++    int32_t hi = 0;
++    for (const int32_t cell : cells) {
++        if (cell >= 0) {
++            lo = std::min(lo, cell);
++            hi = std::max(hi, cell + 1);
++        }
++    }
++    cells.push_back(hi > 0 ? lo : 0);
++    cells.push_back(hi);
++}
++
++// K/V window: some cells are read from f16 rows next to the quantized cache (ggml_flash_attn_ext_set_kv_window)
++struct test_flash_attn_ext_kv_window : public test_flash_attn_ext {
++    const int64_t n_win;
++
++    test_flash_attn_ext_kv_window(int64_t hs, int64_t nh, int64_t gqa, int64_t kv, int64_t nb, ggml_type type_K, ggml_type type_V,
++                                  int64_t n_win, int64_t n_kv_max = 0)
++        : test_flash_attn_ext(hs, hs, nh, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, type_K, type_V, {0, 2, 1, 3}, false, false, n_kv_max),
++          n_win(n_win) {}
++
++    std::string vars() override { return test_flash_attn_ext::vars() + ",n_win=" + std::to_string(n_win); }
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * out = test_flash_attn_ext::build_graph(ctx);
++        const ggml_tensor * k = out->src[1];
++        const ggml_tensor * v = out->src[2];
++
++        ggml_tensor * win = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, (k->ne[0]*k->ne[2] + v->ne[0]*v->ne[2])*(n_win + 1));
++        ggml_set_name(win, "win");
++        ggml_tensor * win_cells = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_win + 2);
++        ggml_set_name(win_cells, "win_cells");
++
++        ggml_flash_attn_ext_set_kv_window(out, win, win_cells);
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        test_flash_attn_ext::initialize_tensors(ctx);
++        // two slots in three hold a cell: slot + a multiple of n_win, spread over the whole cache
++        std::vector<int32_t> cells(n_win);
++        const int64_t n_rounds = std::max<int64_t>(1, kv/n_win);
++        for (int64_t i = 0; i < n_win; ++i) {
++            const int64_t cell = i + n_win*((i*7) % n_rounds);
++            cells[i] = i % 3 == 0 || cell >= kv ? -1 : (int32_t) cell;
++        }
++        fa_kv_window_add_bounds(cells);
++        ggml_backend_tensor_set(ggml_get_tensor(ctx, "win_cells"), cells.data(), 0, cells.size()*sizeof(int32_t));
++    }
++};
++
+ // With one KV row, attention must return V for every query. Three queries exercise
+ // tiled attention on RDNA3, which converts contiguous Q8_0 values to FP16.
+ struct test_flash_attn_ext_q8_signed_values : public test_flash_attn_ext {
+@@ -705,6 +758,54 @@ struct test_flash_attn_ext_kv_rows : public test_case {
+     }
+ };
+ 
++// kv_rows with a K/V window: the cells of the lists that a window slot holds are read from the window
++struct test_flash_attn_ext_kv_rows_window : public test_flash_attn_ext_kv_rows {
++    const int64_t n_win;
++    const bool recent; // the slots hold the last cells of the cache, otherwise cells from all over it
++
++    test_flash_attn_ext_kv_rows_window(int64_t hs, int64_t nh, int64_t gqa, int64_t n_cells, int64_t kv, int64_t nb, int64_t n_slices,
++                                       ggml_type type_KV, int64_t n_win, bool recent = false)
++        : test_flash_attn_ext_kv_rows(hs, nh, gqa, n_cells, kv, nb, n_slices, type_KV), n_win(n_win), recent(recent) {}
++
++    std::string vars() override {
++        return test_flash_attn_ext_kv_rows::vars() + ",n_win=" + std::to_string(n_win) + ",recent=" + std::to_string(recent);
++    }
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * out = test_flash_attn_ext_kv_rows::build_graph(ctx);
++        const ggml_tensor * k = out->src[1];
++        const ggml_tensor * v = out->src[2];
++
++        ggml_tensor * win = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, (k->ne[0]*k->ne[2] + v->ne[0]*v->ne[2])*(n_win + 1));
++        ggml_set_name(win, "win");
++        ggml_tensor * win_cells = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_win + 2);
++        ggml_set_name(win_cells, "win_cells");
++
++        ggml_flash_attn_ext_set_kv_window(out, win, win_cells);
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        test_flash_attn_ext_kv_rows::initialize_tensors(ctx);
++        std::vector<int32_t> cells(n_win);
++        if (recent) {
++            // as a cache fills it: the last cells, in order
++            for (int64_t i = 0; i < n_win; ++i) {
++                const int64_t cell = n_cells - n_win + i;
++                cells[cell % n_win] = cell < 0 || i % 7 == 0 ? -1 : (int32_t) cell;
++            }
++        } else {
++            const int64_t n_rounds = std::max<int64_t>(1, n_cells/n_win);
++            for (int64_t i = 0; i < n_win; ++i) {
++                const int64_t cell = i + n_win*((i*5) % n_rounds);
++                cells[i] = i % 4 == 0 || cell >= n_cells ? -1 : (int32_t) cell;
++            }
++        }
++        fa_kv_window_add_bounds(cells);
++        ggml_backend_tensor_set(ggml_get_tensor(ctx, "win_cells"), cells.data(), 0, cells.size()*sizeof(int32_t));
++    }
++};
++
+ // GGML_OP_FLASH_ATTN_EXT with an indexed bias: mask[key, query] += bias[bias_idxs[key, query], head, query]
+ struct test_flash_attn_ext_bias_indexed : public test_case {
+     const int64_t hs;
+@@ -1665,6 +1766,17 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
+         }
+         test_cases.emplace_back(new test_flash_attn_ext(64, 192, 4, {2, 1}, 300, 5, false, false, 0, 0, GGML_PREC_F32, type_K, type_V));
+     }
++    // K/V window next to the K/V cache types: decode, prefill and the sparse decode path
++    for (auto [type_K, type_V] : { std::pair{GGML_TYPE_Q3_KV, GGML_TYPE_Q3_KV}, std::pair{GGML_TYPE_Q2_KV, GGML_TYPE_Q3_KV}, std::pair{GGML_TYPE_Q4_KV, GGML_TYPE_Q2_KV},
++                                   std::pair{GGML_TYPE_Q2_KV, GGML_TYPE_Q4_KV} }) {
++        for (int nb : { 1, 3, 17, 64, 256 }) {
++            test_cases.emplace_back(new test_flash_attn_ext_kv_window(256, 2, 8, 1024, nb, type_K, type_V, 256));
++            test_cases.emplace_back(new test_flash_attn_ext_kv_window(128, 4, 1, 512, nb, type_K, type_V, 64));
++        }
++        for (int nb : { 1, 3 }) {
++            test_cases.emplace_back(new test_flash_attn_ext_kv_window(256, 2, 8, 8192, nb, type_K, type_V, 1024, 256));
++        }
++    }
+     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 8, {4, 1}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0));
+     // prefill over a quantized cache in the cache layout, long enough that coopmat2 converts it to f16 first
+     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {8, 1}, 8192, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
+@@ -1746,6 +1858,15 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
+     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 8, 1}, 4096, 4, true, false, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,  512));
+ 
+     // flash attention over a list of K/V rows per slice (unified KV cache)
++    // row lists over the K/V cache types with a K/V window: decode, small and large prefill batches, one and two slices
++    for (ggml_type type_KV : { GGML_TYPE_Q3_KV, GGML_TYPE_Q2_KV, GGML_TYPE_Q4_KV }) {
++        for (int nb : { 1, 3, 16, 64, 256 }) {
++            test_cases.emplace_back(new test_flash_attn_ext_kv_rows_window(256, 2, 8, 4096, 1024, nb, 1, type_KV, 1024));
++            test_cases.emplace_back(new test_flash_attn_ext_kv_rows_window(256, 2, 8, 4096, 2048, nb, 1, type_KV, 512));
++            test_cases.emplace_back(new test_flash_attn_ext_kv_rows_window(128, 4, 1, 1000, 257,  nb, 2, type_KV, 64));
++            test_cases.emplace_back(new test_flash_attn_ext_kv_rows_window(256, 2, 8, 4096, 2048, nb, 1, type_KV, 1024, true));
++        }
++    }
+     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 4, 1, 1000, 257, 3, 2, GGML_TYPE_F16, true));
+     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(64, 2, 1, 1000, 257, 256, 2, GGML_TYPE_F16, true));
+     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 4, 1, 1000, 256, 8, 2, GGML_TYPE_BF16));
+-- 
+2.56.1
+

@@ -1,0 +1,57 @@
+From 4ab7593a5f5c9b953a001a25121003d5ba921c6b Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:16:07 -0600
+Subject: [PATCH 08/11] llama: LLAMA_IDX_CACHE_TYPE sets the type of the
+ indexer key cache
+
+The key cache of the lightning indexer follows -ctk. The variable gives it a
+type of its own, for example q2_kv next to q3_kv keys.
+---
+ src/llama-memory-hybrid-idx.cpp | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index 0e26705df..8e14fabbc 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
++#include <cstring>
+ #include <iterator>
+ #include <stdexcept>
+ #include <type_traits>
+@@ -65,10 +66,27 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+         hparams_idx.n_embd_head_k_mla_impl = model.hparams.indexer_head_size;
+         hparams_idx.n_embd_head_v_mla_impl = model.hparams.indexer_head_size;
+ 
+-        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
++        // The indexer keys follow the K cache type. LLAMA_IDX_CACHE_TYPE names another type for them, which lets the
++        // attention keys go to fewer bits than the keys that pick the cells to attend to (or the other way round).
++        ggml_type type_idx = type_k;
++        if (const char * env = getenv("LLAMA_IDX_CACHE_TYPE")) {
++            bool found = false;
++            for (int t = 0; t < GGML_TYPE_COUNT && !found; ++t) {
++                const char * name = ggml_type_name((ggml_type) t);
++                if (name != nullptr && ggml_blck_size((ggml_type) t) > 0 && strcmp(name, env) == 0) {
++                    type_idx = (ggml_type) t;
++                    found    = true;
++                }
++            }
++            if (!found || model.hparams.indexer_head_size % ggml_blck_size(type_idx) != 0) {
++                throw std::runtime_error(format("LLAMA_IDX_CACHE_TYPE: '%s' is not a type the indexer keys can use", env));
++            }
++        }
++
++        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells, type = %s\n", __func__, kv_size, ggml_type_name(type_idx));
+ 
+         return new llama_kv_cache(
+-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
++            model, no_alloc, hparams_idx, type_idx, type_v, v_trans, offload, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+             nullptr, filter_idx, nullptr, nullptr, "idx_");
+     }()) {}
+-- 
+2.56.1
+
