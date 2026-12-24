@@ -1,0 +1,4 @@
+[qwen4-alone-8k-ncmoe4] ready after 12 s; VRAM in use: 1158 MiB before, 14577 MiB ready (+13419)
+text short: prompt 47 tok at 57 tok/s, 88 tok at 65.4 tok/s, 2.17 s
+text long prompt: prompt 7385 tok at 1071 tok/s, 138 tok at 70.0 tok/s, 8.91 s
+[qwen4-alone-8k-ncmoe4] VRAM peak 14678 MiB (+13520 over the 1158 MiB in use before); command exit 0

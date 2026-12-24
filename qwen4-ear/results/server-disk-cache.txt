@@ -1,0 +1,6 @@
+[ear-cache2] ready after 38 s; VRAM in use: 1339 MiB before, 15527 MiB ready (+14188)
+PASS  disk cache: the talk with the sound is loaded from the disk and goes on  cache_n 362 of 366, 6 of 6 sentences, 3802 ms
+PASS  disk cache: with another system prompt the sound is evaluated again from the request  cache_n 0, 6 of 6 sentences
+PASS  audio_url with a http address, server with --ear-remote-audio  200 '7 × 8 = **56**.'
+3 of 3 checks passed
+[ear-cache2] VRAM peak 15636 MiB (+14297 over the 1339 MiB in use before); command exit 0

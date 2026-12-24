@@ -1,0 +1,13 @@
+file                         placement               VRAM MiB      clip ms   piece mean  worst piece     end ms
+Q8_0                         all on the GPU              4334        390.4         17.3         26.0       28.2
+Q8_0                         experts in RAM              1481        579.8         41.0         54.2       53.8
+Q8_0                         experts+adapter in RAM      1306        601.8         48.5         62.3       61.8
+Q8_0                         all on the CPU               274       3122.0        151.2        243.5      250.2
+Q4_K-encQ8                   all on the GPU              2739        392.1         16.8         25.8       29.0
+Q4_K-encQ8                   experts in RAM              1231        491.7         30.1         41.6       43.0
+Q4_K-encQ8                   experts+adapter in RAM      1116        509.2         34.3         44.9       47.0
+Q4_K-encQ8                   all on the CPU               186       3010.7        132.3        225.4      231.2
+Q4_K                         all on the GPU              2430        456.6         18.8         30.4       29.9
+Q4_K                         experts in RAM               922        549.4         31.3         44.9       45.1
+Q4_K                         experts+adapter in RAM       810        594.1         36.2         50.9       48.8
+Q4_K                         all on the CPU               186       2778.0        124.7        183.8      211.1

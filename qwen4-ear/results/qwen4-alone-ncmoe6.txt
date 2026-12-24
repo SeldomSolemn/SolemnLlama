@@ -1,0 +1,6 @@
+[qwen4-alone-ncmoe6] ready after 67 s; VRAM in use: 1173 MiB before, 14151 MiB ready (+12978)
+text short: prompt 47 tok at 53 tok/s, 96 tok at 61.2 tok/s, 2.45 s
+text long prompt: prompt 7385 tok at 946 tok/s, 153 tok at 67.1 tok/s, 10.14 s
+text short: prompt 34 tok at 148 tok/s, 80 tok at 58.0 tok/s, 1.68 s
+text long prompt: prompt 7385 tok at 932 tok/s, 132 tok at 52.2 tok/s, 10.47 s
+[qwen4-alone-ncmoe6] VRAM peak 14301 MiB (+13128 over the 1173 MiB in use before); command exit 0

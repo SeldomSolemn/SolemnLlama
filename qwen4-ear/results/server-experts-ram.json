@@ -1,0 +1,377 @@
+{
+ "checks": [
+  {
+   "name": "models list audio as an input",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "status: the ear is loaded after the start",
+   "ok": true,
+   "detail": "{\"loaded\": true, \"file\": \"/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf\", \"device\": \"Vulkan0\", \"experts\": \"RAM\", \"load_ms\": 9009.335, \"streams\": 0, \"streams_open\": 0}"
+  },
+  {
+   "name": "input_audio: capital of France -> Paris",
+   "ok": true,
+   "detail": "'The capital of France is **Paris**.' in 1938 ms"
+  },
+  {
+   "name": "audio_pause is in the reply",
+   "ok": true,
+   "detail": "0.8716464042663574"
+  },
+  {
+   "name": "the same request again comes from the cache, with the same pause score",
+   "ok": true,
+   "detail": "cache_n 50 of 54, pause 0.8716464042663574, 162 ms"
+  },
+  {
+   "name": "input_audio: the timer and printer command",
+   "ok": true,
+   "detail": "\"Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's up.\""
+  },
+  {
+   "name": "pause detector: finished sentences score above cut ones",
+   "ok": true,
+   "detail": "finished [0.872, 0.907, 0.834, 0.711, 0.876, 0.961], cut [0.006, 0.112]"
+  },
+  {
+   "name": "transcript of a 7.7 s clip",
+   "ok": true,
+   "detail": "'I went to the market this morning and bought apples, bread, and a small jar of honey. Can you tell me what I bought and suggest a breakfast I could make with it?'"
+  },
+  {
+   "name": "streamed reply: audio_pause chunk before the first token, answer 56",
+   "ok": true,
+   "detail": "pause chunk 0, first token chunk 2, first token after 130 ms, '7 \u00d7 8 = **56**.'"
+  },
+  {
+   "name": "two turns with two sounds",
+   "ok": true,
+   "detail": "'The tallest mountain in the world is Mount Everest, which stands at approximately 8,848 meters (29,029 feet) above sea level. It is located in the Himalayas, on the border between Nepal and Tibet (China).' in 1519 ms"
+  },
+  {
+   "name": "a stream begins",
+   "ok": true,
+   "detail": "{\"id\": \"aud_beeb6168499d263b\", \"object\": \"audio.stream\", \"status\": \"open\", \"seconds\": 0.0, \"sample_rate\": 16000, \"format\": \"pcm16\"}"
+  },
+  {
+   "name": "samples are added in 320 ms pieces",
+   "ok": true,
+   "detail": "3.68 s, push median 26.2 ms, max 30.5 ms"
+  },
+  {
+   "name": "the stream ends",
+   "ok": true,
+   "detail": "29.7 ms"
+  },
+  {
+   "name": "audio_stream part: the command is understood",
+   "ok": true,
+   "detail": "first token 61 ms after the request, \"Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's up.\""
+  },
+  {
+   "name": "the ended stream is valid in a later turn",
+   "ok": true,
+   "detail": "'Printer.'"
+  },
+  {
+   "name": "transcript of a 23.1 s sound",
+   "ok": true,
+   "detail": "6 of 6 sentences found, 3220 ms, 'What is the capital of France? Set a timer for five minutes and remind me to check the printer. What is seven times eight? What is the tallest mountain in the w'"
+  },
+  {
+   "name": "a 23.1 s sound live",
+   "ok": true,
+   "detail": "piece of 320 ms: median 40 ms, worst 48 ms with a full window; end 40 ms; first token 752 ms after the request (299 rows not seen before)"
+  },
+  {
+   "name": "a stream over 5 minutes is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"a stream may be 5 minutes long\", \"type\": \"invalid_request_error\""
+  },
+  {
+   "name": "the server keeps 16 streams",
+   "ok": true,
+   "detail": "16 more begun, then (503, '{\"error\": {\"code\": 503, \"message\": \"16 streams are open, end one first\", \"type\": \"unavailable_error\"'); status says 16 streams"
+  },
+  {
+   "name": "an ended stream makes room for a new one",
+   "ok": true,
+   "detail": "{\"id\": \"aud_ed3fa3873332dc7f\", \"object\": \"audio.stream\", \"status\": \"open\", \"seconds\": 0.0, \"sample_r"
+  },
+  {
+   "name": "DELETE forgets a stream",
+   "ok": true,
+   "detail": "{\"id\": \"aud_414ae23fa6452b11\", \"object\": \"audio.stream\", \"deleted\": true}, streams 16 -> 15"
+  },
+  {
+   "name": "a forgotten stream is refused by name",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"no such stream: aud_414ae23fa6452b11\", \"type\": \"invalid_request_error\"}}"
+  },
+  {
+   "name": "a body with an odd count of bytes is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"the body must hold whole 16-bit samples, its length is odd\", \"type\": \"inva; then 2 bytes: 6.25e-05 s"
+  },
+  {
+   "name": "audio_url with the sound in the request (data:)",
+   "ok": true,
+   "detail": "'The capital of France is **Paris**.'"
+  },
+  {
+   "name": "audio_url with a http(s) address is refused without --ear-remote-audio",
+   "ok": true,
+   "detail": "400 in 0 ms {\"error\": {\"code\": 400, \"message\": \"this server does not fetch sounds from http(s) addresses: send the sound as input_au"
+  },
+  {
+   "name": "input_audio with a http(s) address is refused without --ear-remote-audio",
+   "ok": true,
+   "detail": "400 in 0 ms {\"error\": {\"code\": 400, \"message\": \"this server does not fetch sounds from http(s) addresses: send the sound as input_au"
+  },
+  {
+   "name": "audio_url with a file:// under --media-path",
+   "ok": true,
+   "detail": "'7 \u00d7 8 = **56**.'"
+  },
+  {
+   "name": "a file:// that leaves --media-path is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"file path is not allowed: ../math.wav\", \"type\": \"invalid_request"
+  },
+  {
+   "name": "a slot with a sound is saved",
+   "ok": true,
+   "detail": "{\"id_slot\": 0, \"filename\": \"ear-test.bin\", \"n_saved\": 77, \"n_written\": 293562248, \"timings\": {\"save_ms\": 177.234}}"
+  },
+  {
+   "name": "restored slot: the same request uses it, with the pause score that was read",
+   "ok": true,
+   "detail": "restore {\"id_slot\": 0, \"filename\": \"ear-test.bin\", \"n_restored\": 77, \"n_read\": 293562248, cache_n 65 of 69, pause 0.8183332085609436, 'The capital of France is Paris.'"
+  },
+  {
+   "name": "restored slot: the sound is evaluated again from the request when the prompt before it changes",
+   "ok": true,
+   "detail": "cache_n 13, 'The capital of France is Paris.'"
+  },
+  {
+   "name": "restored slot: the talk goes on with a second sound",
+   "ok": true,
+   "detail": "cache_n 77, 'The tallest mountain in the world is Mount Everest, at about'"
+  },
+  {
+   "name": "restored slot: a stream that is gone gives a clear error, the sound itself is heard again",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"no such stream: aud_acd6cb69bd2d2482\", \"type\": \"invali; as a file: \"Got it! I've set a timer for 5 minutes. I'll remin\""
+  },
+  {
+   "name": "an erased slot hears the sound again",
+   "ok": true,
+   "detail": "'The capital of France is Paris.'"
+  },
+  {
+   "name": "audio_pause without a sound is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"audio_pause needs a user message that ends with a sound\", \"type\": \"invalid_request_e"
+  },
+  {
+   "name": "an unknown stream is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"no such stream: aud_nope\", \"type\": \"invalid_request_error\"}}"
+  },
+  {
+   "name": "a file that is no sound is refused",
+   "ok": true,
+   "detail": "400 {\"error\": {\"code\": 400, \"message\": \"the sound is not an audio file that this server reads (wav, mp3, flac)\", \"type\": \"in"
+  },
+  {
+   "name": "unload",
+   "ok": true,
+   "detail": "55 ms"
+  },
+  {
+   "name": "text chat goes on without the ear",
+   "ok": true,
+   "detail": "'4'"
+  },
+  {
+   "name": "a sound it has heard before needs no ear",
+   "ok": true,
+   "detail": "'The capital of France is **Paris**.'"
+  },
+  {
+   "name": "a new sound loads the ear again by itself",
+   "ok": true,
+   "detail": "7437 ms with the load, \"You bought apples, bread, and a small jar of honey.\\n\\nHere's a quick breakfast id\""
+  }
+ ],
+ "timings": {
+  "clip_first_request_ms": 1937.7834796905518,
+  "clip_first_request_timings": {
+   "cache_n": 0,
+   "prompt_n": 54,
+   "prompt_ms": 1257.594,
+   "prompt_per_token_ms": 23.288777777777778,
+   "prompt_per_second": 42.939136160000764,
+   "predicted_n": 9,
+   "predicted_ms": 205.74,
+   "predicted_per_token_ms": 25.7175,
+   "predicted_per_second": 38.88402838534072,
+   "draft_n": 9,
+   "draft_n_accepted": 5
+  },
+  "clip_cached_request_ms": 161.90409660339355,
+  "clip_stream_first_token_ms": 130.295991897583,
+  "push_ms": [
+   1.546621322631836,
+   16.123294830322266,
+   24.678468704223633,
+   23.474693298339844,
+   30.454158782958984,
+   26.181459426879883,
+   25.385141372680664,
+   25.51746368408203,
+   28.78427505493164,
+   29.458999633789062,
+   30.173301696777344,
+   28.508663177490234
+  ],
+  "stream_end_ms": 29.7396183013916,
+  "stream_first_token_ms": 60.89067459106445,
+  "long_seconds": 23.06,
+  "long_request_ms": 3219.6831703186035,
+  "long_timings": {
+   "cache_n": 48,
+   "prompt_n": 318,
+   "prompt_ms": 593.36,
+   "prompt_per_token_ms": 1.8659119496855345,
+   "prompt_per_second": 535.930969394634,
+   "predicted_n": 83,
+   "predicted_ms": 614.583,
+   "predicted_per_token_ms": 7.494914634146341,
+   "predicted_per_second": 133.4238011790108,
+   "draft_n": 66,
+   "draft_n_accepted": 60
+  },
+  "long_push_ms": [
+   1.3399124145507812,
+   16.78180694580078,
+   24.02019500732422,
+   26.26490592956543,
+   28.583049774169922,
+   24.97124671936035,
+   23.335933685302734,
+   24.966001510620117,
+   25.984525680541992,
+   25.644302368164062,
+   30.199289321899414,
+   29.84166145324707,
+   28.238296508789062,
+   28.133869171142578,
+   28.31435203552246,
+   28.255224227905273,
+   40.392160415649414,
+   39.30950164794922,
+   39.71433639526367,
+   36.35048866271973,
+   35.091400146484375,
+   35.308837890625,
+   41.86701774597168,
+   39.37220573425293,
+   42.90461540222168,
+   40.93766212463379,
+   37.435054779052734,
+   40.007829666137695,
+   37.55807876586914,
+   39.55578804016113,
+   37.46199607849121,
+   40.77005386352539,
+   39.224863052368164,
+   40.13252258300781,
+   42.514801025390625,
+   43.5490608215332,
+   40.175437927246094,
+   38.14339637756348,
+   35.413503646850586,
+   39.83616828918457,
+   40.13323783874512,
+   40.1458740234375,
+   42.070627212524414,
+   41.93449020385742,
+   40.186166763305664,
+   36.24129295349121,
+   36.92364692687988,
+   37.58716583251953,
+   39.54029083251953,
+   40.91596603393555,
+   43.137550354003906,
+   39.12925720214844,
+   43.65730285644531,
+   41.57853126525879,
+   44.16966438293457,
+   42.42515563964844,
+   39.34025764465332,
+   38.57684135437012,
+   41.97359085083008,
+   42.54293441772461,
+   41.31197929382324,
+   40.5886173248291,
+   40.300607681274414,
+   38.23995590209961,
+   40.3590202331543,
+   42.45758056640625,
+   42.21796989440918,
+   41.25189781188965,
+   47.559499740600586,
+   38.78045082092285,
+   38.50984573364258,
+   40.302276611328125,
+   38.779258728027344
+  ],
+  "long_end_ms": 40.09532928466797,
+  "long_first_token_ms": 752.3715496063232,
+  "unload_ms": 55.4499626159668,
+  "reload_request_ms": 7436.6774559021,
+  "reload_ms": 5400.486
+ },
+ "status": {
+  "loaded": true,
+  "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf",
+  "device": "Vulkan0",
+  "experts": "RAM",
+  "load_ms": 9009.335,
+  "streams": 0,
+  "streams_open": 0
+ },
+ "pause_question": 0.8716464042663574,
+ "pause_command": 0.9066112637519836,
+ "pause_full_incomplete": 0.005829790607094765,
+ "pause_full_lights_cut": 0.11219210922718048,
+ "pause_full_lights": 0.8339622020721436,
+ "pause_full_math": 0.7105708122253418,
+ "pause_full_mountain": 0.8759973645210266,
+ "pause_full_market": 0.9606183171272278,
+ "pause_polls": [
+  [
+   0.96,
+   0.023676231503486633,
+   291
+  ],
+  [
+   1.92,
+   0.12167929857969284,
+   266
+  ],
+  [
+   2.88,
+   0.19846755266189575,
+   299
+  ],
+  [
+   3.68,
+   0.9050564765930176,
+   305
+  ]
+ ]
+}

@@ -1,0 +1,1593 @@
+From 977cb8484f0c2c003a0bf8f83e3f7aecbc342c0b Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:07:43 -0600
+Subject: [PATCH 4/6] server : speech for Qwen4 with --ear (sounds in messages,
+ live streams, pause detector)
+
+- input_audio and audio_url parts of a chat message are heard by the ear when the server has no mmproj
+- POST /v1/audio/streams, /v1/audio/streams/:id and /v1/audio/streams/:id/end take live speech (PCM16, 16 kHz, mono),
+  and an audio_stream part of a message stands for what a stream heard so far
+- "audio_pause": true adds the score of the pause detector to the reply, before the first token of a streamed reply
+- GET /v1/audio/status, POST /v1/audio/load and /v1/audio/unload
+- the prompt cache compares the rows of sounds, so a longer stream evaluates only its new rows
+
+The ear runs on the thread of the main loop (SERVER_TASK_TYPE_EAR). mtmd_helper_decode_audio() decodes a file to
+samples without an mtmd context.
+---
+ tools/mtmd/mtmd-helper.cpp      |  19 ++
+ tools/mtmd/mtmd-helper.h        |   7 +
+ tools/server/CMakeLists.txt     |   2 +
+ tools/server/server-common.cpp  | 219 ++++++++++++++++++++-
+ tools/server/server-common.h    |  49 ++++-
+ tools/server/server-context.cpp | 306 +++++++++++++++++++++++++++-
+ tools/server/server-context.h   |   6 +
+ tools/server/server-ear.cpp     | 339 ++++++++++++++++++++++++++++++++
+ tools/server/server-ear.h       | 106 ++++++++++
+ tools/server/server-task.cpp    |  38 ++++
+ tools/server/server-task.h      |  24 +++
+ tools/server/server.cpp         |  19 ++
+ 12 files changed, 1130 insertions(+), 4 deletions(-)
+ create mode 100644 tools/server/server-ear.cpp
+ create mode 100644 tools/server/server-ear.h
+
+diff --git a/tools/mtmd/mtmd-helper.cpp b/tools/mtmd/mtmd-helper.cpp
+index dea5fcbb3..7bd7c9642 100644
+--- a/tools/mtmd/mtmd-helper.cpp
++++ b/tools/mtmd/mtmd-helper.cpp
+@@ -471,6 +471,25 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int
+ 
+ } // namespace audio_helpers
+ 
++float * mtmd_helper_decode_audio(const unsigned char * buf, size_t len, int32_t sample_rate, size_t * n_samples) {
++    std::vector<float> pcmf32;
++    if (!buf || !n_samples || sample_rate <= 0 || !audio_helpers::is_audio_file((const char *) buf, len) ||
++            !audio_helpers::decode_audio_from_buf(buf, len, sample_rate, pcmf32, true)) {
++        return nullptr;
++    }
++    float * out = (float *) malloc(std::max<size_t>(1, pcmf32.size()) * sizeof(float));
++    if (!out) {
++        return nullptr;
++    }
++    memcpy(out, pcmf32.data(), pcmf32.size() * sizeof(float));
++    *n_samples = pcmf32.size();
++    return out;
++}
++
++void mtmd_helper_decode_audio_free(float * samples) {
++    free(samples);
++}
++
+ std::vector<float> mtmd_helper_resample_sinc(const std::vector<float> & pcm, int32_t rate, int32_t target) {
+     return audio_helpers::resample_sinc(pcm, rate, target);
+ }
+diff --git a/tools/mtmd/mtmd-helper.h b/tools/mtmd/mtmd-helper.h
+index adfe58141..6f972171f 100644
+--- a/tools/mtmd/mtmd-helper.h
++++ b/tools/mtmd/mtmd-helper.h
+@@ -138,6 +138,13 @@ MTMD_API int32_t mtmd_helper_get_media_meta(
+                     struct mtmd_helper_init_opt opt,
+                     struct mtmd_helper_media_meta * out);
+ 
++// decode an audio file in a buffer (formats supported by miniaudio: wav, mp3, flac) to mono F32 PCM at sample_rate,
++// resampled with a windowed sinc. No mtmd context is needed
++// returns NULL on failure, else *n_samples samples that are freed with mtmd_helper_decode_audio_free()
++// this function is thread-safe
++MTMD_API float * mtmd_helper_decode_audio(const unsigned char * buf, size_t len, int32_t sample_rate, size_t * n_samples);
++MTMD_API void    mtmd_helper_decode_audio_free(float * samples);
++
+ // streaming resampler for raw mono F32 PCM (e.g. realtime input), to match mtmd_get_audio_sample_rate()
+ // it keeps state between calls, use one per stream
+ struct mtmd_helper_resampler;
+diff --git a/tools/server/CMakeLists.txt b/tools/server/CMakeLists.txt
+index 4baf91aa9..6994f68d1 100644
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -14,6 +14,8 @@ add_library(${TARGET} STATIC
+     server-common.cpp
+     server-common.h
+     server-decision.cpp
++    server-ear.cpp
++    server-ear.h
+     server-decision.h
+     server-context.cpp
+     server-context.h
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+index 44cf10ae3..a2ac52894 100644
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -433,6 +433,7 @@ static inline raw_buffer base64_decode(const std::string & encoded_string) {
+ namespace {
+ 
+ constexpr uint32_t SERVER_TOKENS_STATE_VERSION = 1;
++constexpr uint32_t SERVER_TOKENS_STATE_INJECT  = 0x314a4e49; // "INJ1", begins the optional list of injected rows
+ 
+ uint32_t server_tokens_state_u32(size_t value) {
+     if (value > std::numeric_limits<uint32_t>::max()) {
+@@ -644,6 +645,73 @@ std::pair<const mtmd::input_chunk_ptr *, size_t> server_tokens::find_next_media_
+     return { nullptr, 0 };
+ }
+ 
++static const char SERVER_INJECT_STREAM_MAGIC[] = "\0ear-stream\0"; // no audio file starts with a zero byte
++
++std::vector<uint8_t> server_inject_stream_ref(const std::string & id) {
++    std::vector<uint8_t> out(SERVER_INJECT_STREAM_MAGIC, SERVER_INJECT_STREAM_MAGIC + sizeof(SERVER_INJECT_STREAM_MAGIC) - 1);
++    out.insert(out.end(), id.begin(), id.end());
++    return out;
++}
++
++bool server_inject_is_stream_ref(const std::vector<uint8_t> & file, std::string & id) {
++    const size_t n = sizeof(SERVER_INJECT_STREAM_MAGIC) - 1;
++    if (file.size() < n || memcmp(file.data(), SERVER_INJECT_STREAM_MAGIC, n) != 0) {
++        return false;
++    }
++    id.assign(file.begin() + n, file.end());
++    return true;
++}
++
++void server_tokens::push_back_inject(llama_token placeholder, const server_inject_rows_ptr & rows) {
++    GGML_ASSERT(rows && rows->n > 0 && (int64_t) rows->ids.size() == rows->n);
++    server_inject_span span;
++    span.n    = (size_t) rows->n;
++    span.rows = rows;
++    map_idx_to_inject[tokens.size()] = std::move(span);
++    tokens.insert(tokens.end(), (size_t) rows->n, placeholder);
++}
++
++uint64_t server_tokens::inject_id(size_t idx) const {
++    auto it = map_idx_to_inject.upper_bound(idx);
++    if (it == map_idx_to_inject.begin()) {
++        return 0;
++    }
++    --it;
++    return idx < it->first + it->second.n ? it->second.rows->ids[idx - it->first] : 0;
++}
++
++server_inject_span * server_tokens::find_inject_end(size_t idx) {
++    auto it = map_idx_to_inject.upper_bound(idx);
++    if (it == map_idx_to_inject.begin()) {
++        return nullptr;
++    }
++    --it;
++    return it->first + it->second.n == idx + 1 ? &it->second : nullptr;
++}
++
++void server_tokens::sync_inject(const server_tokens & src) {
++    if (src.map_idx_to_inject.empty() && map_idx_to_inject.empty()) {
++        return;
++    }
++    std::map<size_t, server_inject_span> next;
++    for (const auto & [start, span] : src.map_idx_to_inject) {
++        if (start >= tokens.size()) {
++            break;
++        }
++        server_inject_span cut = span;
++        cut.n     = std::min(span.n, tokens.size() - start);
++        cut.pause = -1.0f;
++        // what was read at the end of the same rows stays
++        const auto it = map_idx_to_inject.find(start);
++        if (it != map_idx_to_inject.end() && it->second.n == cut.n && cut.n == (size_t) span.rows->n &&
++                std::equal(it->second.rows->ids.begin(), it->second.rows->ids.begin() + cut.n, span.rows->ids.begin())) {
++            cut.pause = it->second.pause;
++        }
++        next[start] = std::move(cut);
++    }
++    map_idx_to_inject = std::move(next);
++}
++
+ void server_tokens::push_back(llama_token tok) {
+     if (tok == LLAMA_TOKEN_NULL) {
+         throw std::runtime_error("Invalid token");
+@@ -695,6 +763,9 @@ void server_tokens::push_back(server_tokens & tokens) {
+     for (size_t i = 0; i < tokens.size(); i++) {
+         push_back(tokens[i]);
+     }
++    for (const auto & [idx, span] : tokens.map_idx_to_inject) {
++        map_idx_to_inject[start_idx + idx] = span;
++    }
+     if (tokens.has_mtmd) {
+         // Assert if we are copying MTMD chunks to a server_tokens that does not have mtmd.
+         // We could also just check, but this will prevent silently dropping MTMD data.
+@@ -735,6 +806,19 @@ std::vector<char> server_tokens::serialize() const {
+         writer.write_media_chunk(item.second.get());
+     }
+ 
++    // the spans of injected rows, without the rows: they are in the saved state of the model
++    if (!map_idx_to_inject.empty()) {
++        writer.write(SERVER_TOKENS_STATE_INJECT);
++        writer.write(server_tokens_state_u32(map_idx_to_inject.size()));
++        for (const auto & [idx, span] : map_idx_to_inject) {
++            writer.write(server_tokens_state_u32(idx));
++            writer.write(server_tokens_state_u32(span.n));
++            writer.write(span.pause);
++            writer.write(span.rows->seconds);
++            writer.write(span.rows->ids);
++        }
++    }
++
+     return writer.take();
+ }
+ 
+@@ -776,6 +860,28 @@ server_tokens server_tokens::deserialize(const llama_tokens & packed, bool has_m
+         result.map_idx_to_media[start_idx] = std::move(chunk);
+     }
+ 
++    if (reader.remaining() >= 2 * sizeof(uint32_t)) {
++        if (reader.read<uint32_t>() != SERVER_TOKENS_STATE_INJECT) {
++            throw std::runtime_error("Trailing data in server tokens state");
++        }
++        const uint32_t n_spans = reader.read<uint32_t>();
++        for (uint32_t i = 0; i < n_spans; i++) {
++            const size_t start_idx = reader.read<uint32_t>();
++            server_inject_span span;
++            span.n     = reader.read<uint32_t>();
++            span.pause = reader.read<float>();
++            auto rows = std::make_shared<server_inject_rows>();
++            rows->seconds = reader.read<double>();
++            rows->ids     = reader.read_vector<uint64_t>();
++            rows->n       = (int64_t) rows->ids.size();
++            if (span.n == 0 || span.n > rows->ids.size() || start_idx + span.n > tokens.size()) {
++                throw std::runtime_error("Bad injected rows in server tokens state");
++            }
++            span.rows = std::move(rows);
++            result.map_idx_to_inject[start_idx] = std::move(span);
++        }
++    }
++
+     if (reader.remaining() >= sizeof(llama_token)) {
+         throw std::runtime_error("Trailing data in server tokens state");
+     }
+@@ -801,6 +907,17 @@ void server_tokens::set_token(llama_pos pos, llama_token id) {
+ 
+ void server_tokens::keep_first(size_t n) {
+     GGML_ASSERT(n <= tokens.size());
++    for (auto it = map_idx_to_inject.begin(); it != map_idx_to_inject.end(); ) {
++        if (it->first >= n) {
++            it = map_idx_to_inject.erase(it);
++            continue;
++        }
++        if (it->first + it->second.n > n) {
++            it->second.n     = n - it->first;
++            it->second.pause = -1.0f;
++        }
++        ++it;
++    }
+     if (has_mtmd) {
+         if (n == tokens.size()) {
+             return; // nothing to do
+@@ -844,6 +961,28 @@ std::string server_tokens::detokenize(const llama_context * ctx, bool special) c
+ }
+ 
+ size_t server_tokens::get_common_prefix(const server_tokens & b) const {
++    size_t n = get_common_prefix_tokens(b);
++
++    // placeholder tokens are the same for every sound: their rows must be the same too
++    for (const auto * spans : { &map_idx_to_inject, &b.map_idx_to_inject }) {
++        for (const auto & [start, span] : *spans) {
++            if (start >= n) {
++                break;
++            }
++            const size_t end = std::min(n, start + span.n);
++            for (size_t i = start; i < end; i++) {
++                if (inject_id(i) != b.inject_id(i)) {
++                    n = i;
++                    break;
++                }
++            }
++        }
++    }
++
++    return n;
++}
++
++size_t server_tokens::get_common_prefix_tokens(const server_tokens & b) const {
+     const size_t max_idx = std::min(tokens.size(), b.tokens.size());
+ 
+     if (!has_mtmd) {
+@@ -911,6 +1050,12 @@ server_tokens::prompt_hash server_tokens::get_hash() const {
+         append(id.data(), id.size());
+     }
+ 
++    for (const auto & [idx, span] : map_idx_to_inject) {
++        const uint64_t fields[] = { ~(uint64_t) 0, idx, span.n };
++        append(fields, sizeof(fields));
++        append(span.rows->ids.data(), span.n * sizeof(uint64_t));
++    }
++
+     return hash_sha256(buf.data(), buf.size());
+ }
+ 
+@@ -962,6 +1107,7 @@ server_tokens server_tokens::clone() const {
+     server_tokens res;
+     res.has_mtmd = has_mtmd;
+     res.tokens   = tokens;
++    res.map_idx_to_inject = map_idx_to_inject;
+     for (auto it = map_idx_to_media.begin(); it != map_idx_to_media.end(); ++it) {
+         size_t idx = it->first;
+         const mtmd::input_chunk_ptr & chunk = it->second;
+@@ -1156,10 +1302,55 @@ server_tokens tokenize_chat_prompt(
+         const std::vector<raw_buffer> & files,
+         bool chat_input_special,
+         const mtmd_helper_init_opt & init_opt,
+-        bool is_placeholder) {
++        bool is_placeholder,
++        const server_inject_resolver & ear) {
+     // with chat_input_special, the whole prompt is one template part
+     const common_chat_prompt prompt = chat_input_special ? common_chat_prompt(session.prompt().str()) : session.prompt();
+ 
++    if (mctx == nullptr && !files.empty()) {
++        // the files are sounds for the ear: each one is a run of newline tokens that takes its rows (as in ear.py)
++        if (!ear) {
++            throw std::invalid_argument("this model takes no media files");
++        }
++        const std::string & marker = session.media_marker();
++        const auto nl = common_tokenize(vocab, "\n", false, true);
++        if (marker.empty() || nl.size() != 1) {
++            throw std::runtime_error("cannot place the sounds in the prompt");
++        }
++        server_tokens result;
++        if (llama_vocab_get_add_bos(vocab)) {
++            result.push_back(llama_vocab_bos(vocab));
++        }
++        size_t n_media = 0;
++        for (const auto & part : prompt.parts) {
++            size_t start = 0;
++            while (start <= part.text.size()) {
++                const size_t pos = part.text.find(marker, start);
++                const std::string text = part.text.substr(start, pos == std::string::npos ? std::string::npos : pos - start);
++                if (!text.empty()) {
++                    for (const llama_token tok : common_tokenize(vocab, text, /* add_special */ false, /* parse_special */ !part.is_input())) {
++                        result.push_back(tok);
++                    }
++                }
++                if (pos == std::string::npos) {
++                    break;
++                }
++                if (n_media >= files.size()) {
++                    throw std::invalid_argument("more media markers in the prompt than media files");
++                }
++                result.push_back_inject(nl[0], ear(files[n_media++]));
++                start = pos + marker.size();
++            }
++        }
++        if (n_media != files.size()) {
++            throw std::invalid_argument(string_format("number of media markers in the prompt (%zu) does not match number of media files (%zu)", n_media, files.size()));
++        }
++        if (llama_vocab_get_add_eos(vocab)) {
++            result.push_back(llama_vocab_eos(vocab));
++        }
++        return result;
++    }
++
+     if (mctx == nullptr) {
+         // BOS and EOS go around the whole sequence, not around each part (same as mtmd_tokenize)
+         llama_tokens tokens;
+@@ -1479,6 +1670,32 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
+             p["text"] = marker;
+             p.erase("image_url");
+ 
++        } else if (opt.allow_ear && (type == "input_audio" || type == "audio_url" || type == "audio_stream")) {
++            if (type == "audio_stream") {
++                // a live stream, see POST /v1/audio/streams
++                const std::string id = json_value(json_value(p, "audio_stream", json::object()), "id", std::string());
++                if (id.empty()) {
++                    throw std::invalid_argument("audio_stream needs the id of a stream");
++                }
++                out_files.push_back(server_inject_stream_ref(id));
++            } else {
++                const json audio = json_value(p, type, json::object());
++                const std::string url = json_value(audio, "data", json_value(audio, "url", std::string()));
++                handle_media(out_files, url, opt.media_path, opt.media_allow_private_urls);
++            }
++            // as in training, a text behind a sound starts on a new line
++            const size_t i_part = &p - &content[0];
++            if (i_part + 1 < content.size() && json_value(content[i_part + 1], "type", std::string()) == "text") {
++                const std::string text = json_value(content[i_part + 1], "text", std::string());
++                if (!text.empty() && text[0] != '\n') {
++                    content[i_part + 1]["text"] = "\n" + text;
++                }
++            }
++
++            p["type"] = "media_marker";
++            p["text"] = marker;
++            p.erase(type);
++
+         } else if (type == "input_audio") {
+             if (!opt.allow_audio) {
+                 throw std::runtime_error("audio input is not supported - hint: if this is unexpected, you may need to provide the mmproj");
+diff --git a/tools/server/server-common.h b/tools/server/server-common.h
+index 791889cbf..d4ec318ff 100644
+--- a/tools/server/server-common.h
++++ b/tools/server/server-common.h
+@@ -18,6 +18,7 @@
+ #include <cstdio>
+ #include <filesystem>
+ #include <functional>
++#include <memory>
+ #include <mutex>
+ #include <thread>
+ #include <queue>
+@@ -166,6 +167,30 @@ std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_i
+  * server_tokens is a helper to manage the input tokens and image for the server.
+  * it is made this way to simplify the logic of KV cache management.
+  */
++// rows that take the place of the output of a model layer at placeholder tokens: a sound heard by the ear of Qwen4
++// (see common/ear.h and llama_set_layer_inject). The placeholders are ordinary tokens, so prompts are also compared by the
++// ids of their rows
++struct server_inject_rows {
++    int64_t               n = 0;
++    std::vector<float>    data;          // [n, n_embd], empty if the rows were restored from a file
++    std::vector<uint64_t> ids;           // one per row, never 0: equal rows have equal ids
++    double                seconds = 0.0; // length of the sound
++};
++using server_inject_rows_ptr = std::shared_ptr<const server_inject_rows>;
++
++struct server_inject_span {
++    size_t                 n = 0;         // number of tokens, less than rows->n after a cut
++    server_inject_rows_ptr rows;
++    float                  pause = -1.0f; // pause detector at the last row, < 0 if it was not read
++};
++
++// a media file that is a sound for the ear: either the bytes of an audio file, or the name of a live stream (see below)
++std::vector<uint8_t> server_inject_stream_ref(const std::string & id);
++bool server_inject_is_stream_ref(const std::vector<uint8_t> & file, std::string & id);
++
++// gives the rows of a media file, throws std::invalid_argument or std::runtime_error
++using server_inject_resolver = std::function<server_inject_rows_ptr(const std::vector<uint8_t> & file)>;
++
+ struct server_tokens {
+     bool has_mtmd = false;
+ 
+@@ -184,6 +209,11 @@ private: // disallow accessing these members directly, risking out-of-sync
+     // note(2): for M-RoPE, an image can occupy different number of pos; do not assume 1-to-1 mapping tokens <-> pos
+     llama_tokens tokens;
+ 
++    // map a **start** index in tokens to the rows that are written over its placeholder tokens
++    std::map<size_t, server_inject_span> map_idx_to_inject;
++
++    size_t get_common_prefix_tokens(const server_tokens & b) const;
++
+     // for ex. with input of 5 text tokens and 2 images (each image occupies 3 tokens and 2 pos):
+     //      [0] [1] [2] [3] [4] [img0] [img0] [img0] [img1] [img1] [img1]
+     // idx  0   1   2   3   4   5      6      7      8      9      10
+@@ -259,9 +289,24 @@ public:
+ 
+     void clear() {
+         map_idx_to_media.clear();
++        map_idx_to_inject.clear();
+         tokens.clear();
+     }
+ 
++    // n placeholder tokens that take the rows
++    void push_back_inject(llama_token placeholder, const server_inject_rows_ptr & rows);
++
++    const std::map<size_t, server_inject_span> & get_inject() const { return map_idx_to_inject; }
++
++    // id of the row at idx, 0 if the token has none
++    uint64_t inject_id(size_t idx) const;
++
++    // the span that ends with the token at idx, nullptr if none
++    server_inject_span * find_inject_end(size_t idx);
++
++    // take over the spans of src for the tokens that are here. The first size() tokens of both must be the same
++    void sync_inject(const server_tokens & src);
++
+     void keep_first(size_t n);
+ 
+     std::string detokenize(const llama_context * ctx, bool special) const;
+@@ -344,7 +389,8 @@ server_tokens tokenize_chat_prompt(
+                                         const std::vector<raw_buffer> & files,
+                                         bool chat_input_special,
+                                         const mtmd_helper_init_opt & init_opt,
+-                                        bool is_placeholder = false);
++                                        bool is_placeholder = false,
++                                        const server_inject_resolver & ear = nullptr); // without mctx: the files are sounds for the ear
+ 
+ /**
+  * break the input "prompt" object into multiple prompt if needed, then tokenize them
+@@ -398,6 +444,7 @@ struct server_chat_params {
+     bool force_pure_content = false;
+     std::string json_schema;
+     bool prompt_hints = true;
++    bool allow_ear = false; // sounds go to the ear of the model (--ear), not to an mmproj
+ };
+ 
+ // used by /completions endpoint
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index df8f3af15..b43f11718 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5,6 +5,7 @@
+ #include "server-chat.h"
+ #include "server-common.h"
+ #include "server-decision.h"
++#include "server-ear.h"
+ #include "server-http.h"
+ #include "server-task.h"
+ #include "server-queue.h"
+@@ -289,6 +290,12 @@ struct server_slot {
+     mtmd_context * mctx = nullptr;
+     mtmd::batch_ptr mbatch = nullptr;
+ 
++    // the ear: the pause detector reads the model at the last row of the last sound of the prompt
++    int32_t ear_pause_idx     = -1;    // index of that row in the prompt, -1 if the prompt has no sound
++    int32_t ear_pause_i_batch = -1;    // its index in the batch that is decoded next, -1 if it is not in it
++    float   ear_pause         = -1.0f; // the score, < 0 if it is not known
++    bool    ear_pause_sent    = false;
++
+     struct tts_ctx {
+         mtmd_helper::gen_audio ctx;
+         std::vector<float> h_state_prompt; // the first h_state after step_prompt done
+@@ -480,6 +487,11 @@ struct server_slot {
+         stopping_word  = "";
+         n_sent_text    = 0;
+ 
++        ear_pause_idx     = -1;
++        ear_pause_i_batch = -1;
++        ear_pause         = -1.0f;
++        ear_pause_sent    = false;
++
+         id_slot_donor  = -1;
+         id_task_donor  = -1;
+         n_tokens_donor = 0;
+@@ -1115,6 +1127,10 @@ public:
+ 
+     mtmd_context * mctx = nullptr;
+     mtmd_helper_cap mtmd_cap = {};
++
++    // the ear of the model (--ear): it lives on the thread of the main loop, see SERVER_TASK_TYPE_EAR
++    std::unique_ptr<server_ear> ear;
++    bool ear_tap_on = false; // the model gives the state that the pause detector reads
+     // note: video_params.ffmpeg_bin_dir points into params_base, which outlives this struct
+     mtmd_helper_init_opt init_opt = mtmd_helper_init_opt_default();
+     const llama_vocab * vocab = nullptr;
+@@ -1269,8 +1285,89 @@ private:
+ 
+         mtmd_free(mctx);
+         mctx = nullptr;
++
++        // the streams of the ear end here, what they heard stays
++        ear_tap_on = false;
++        if (ear) {
++            ear->unload();
++        }
++    }
++
++    // the pause detector reads the output of one layer of the model, only while the ear is loaded
++    void ear_sync_tap() {
++        const bool want = ear && ear->loaded() && ear->use_pause && ctx_tgt != nullptr;
++        if (want == ear_tap_on) {
++            return;
++        }
++        llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) ear->pause_layer + 1, want);
++        ear_tap_on = want;
++    }
++
++    bool ear_load() {
++        if (params_base.ear.path.empty()) {
++            return true;
++        }
++        if (llama_model_n_embd_layer_inject(model_tgt) == 0) {
++            SRV_ERR("%s", "--ear: this model takes no rows after a layer, the ear is made for Qwen4-35B-A3B\n");
++            return false;
++        }
++        if (mctx) {
++            SRV_ERR("%s", "--ear cannot be used together with --mmproj\n");
++            return false;
++        }
++        if (!ear) {
++            ear = std::make_unique<server_ear>(params_base);
++        }
++        server_ear_error err;
++        if (!ear->load(err)) {
++            SRV_ERR("--ear: %s\n", err.message.c_str());
++            return false;
++        }
++        if ((uint32_t) ear->n_embd != llama_model_n_embd_layer_inject(model_tgt)) {
++            SRV_ERR("--ear: the rows of the ear (%d) do not fit the model (%u)\n", ear->n_embd, llama_model_n_embd_layer_inject(model_tgt));
++            return false;
++        }
++        if (ear->use_pause && model_dft) {
++            char arch[64] = {};
++            if (llama_model_meta_val_str(model_dft, "general.architecture", arch, sizeof(arch)) >= 0 && std::string(arch) == "dflash") {
++                SRV_WRN("%s", "--ear: no pause detector next to a DFlash drafter, both read the layers of the model\n");
++                ear->use_pause = false;
++            }
++        }
++        ear_sync_tap();
++        chat_params.allow_ear = true;
++        return true;
++    }
++
++public:
++    // rows of a sound for a prompt, called from a HTTP thread: the ear itself runs on the main loop
++    server_inject_rows_ptr ear_rows(const raw_buffer & file, const std::function<bool()> & should_stop) {
++        server_task task(SERVER_TASK_TYPE_EAR);
++        if (server_inject_is_stream_ref(file, task.ear.id)) {
++            task.ear.op = SERVER_EAR_OP_READ;
++        } else {
++            if (!server_ear_decode_file(file, task.ear.pcm)) {
++                throw std::invalid_argument("the sound is not an audio file that this server reads (wav, mp3, flac)");
++            }
++            task.ear.op = SERVER_EAR_OP_ENCODE;
++        }
++        server_response_reader rd(queue_tasks, queue_results, HTTP_POLLING_SECONDS);
++        task.id = rd.get_new_id();
++        rd.post_task(std::move(task));
++        auto result = rd.next(should_stop);
++        if (!result) {
++            throw std::runtime_error("the request was cancelled");
++        }
++        if (result->is_error()) {
++            throw std::invalid_argument(json_value(result->to_json(), "message", std::string("the ear failed")));
++        }
++        auto * res = dynamic_cast<server_task_result_ear *>(result.get());
++        GGML_ASSERT(res != nullptr && res->rows);
++        return res->rows;
+     }
+ 
++private:
++
+     void handle_sleeping_state(bool new_state) {
+         GGML_ASSERT(sleeping != new_state);
+         if (new_state) {
+@@ -1959,6 +2056,11 @@ private:
+             }
+         }
+ 
++        // the ear hears for this model
++        if (!ear_load()) {
++            return false;
++        }
++
+         return true;
+     }
+ 
+@@ -2639,6 +2741,12 @@ private:
+         res->n_prompt_tokens_cache = slot.stats.n_prompt_cached;
+         res->post_sampling_probs   = slot.task->params.post_sampling_probs;
+ 
++        // the pause detector goes out once, before the first token
++        if (slot.task->params.audio_pause && !slot.ear_pause_sent && !is_progress && !is_begin) {
++            res->audio_pause    = slot.ear_pause >= 0.0f ? slot.ear_pause : -1.0f;
++            slot.ear_pause_sent = true;
++        }
++
+         res->verbose           = slot.task->params.verbose;
+         res->res_type          = slot.task->params.res_type;
+         res->oaicompat_model   = slot.task->params.oaicompat_model;
+@@ -2690,6 +2798,9 @@ private:
+             res->content     = std::move(slot.generated);
+             res->tokens      = std::move(slot.generated_tokens);
+         }
++        if (slot.task->params.audio_pause && !(slot.task->params.stream && slot.ear_pause_sent)) {
++            res->audio_pause = slot.ear_pause >= 0.0f ? slot.ear_pause : -1.0f;
++        }
+         res->stats           = slot.stats;
+         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
+         res->response_fields = std::move(slot.task->params.response_fields);
+@@ -3658,6 +3769,55 @@ private:
+                     res->n_erased = n_erased;
+                     queue_results.send(std::move(res));
+                 } break;
++            case SERVER_TASK_TYPE_EAR:
++                {
++                    if (!ear) {
++                        send_error(task, "this server has no ear (--ear)", ERROR_TYPE_NOT_SUPPORTED);
++                        break;
++                    }
++                    auto res = std::make_unique<server_task_result_ear>();
++                    res->id = task.id;
++                    server_ear_error err;
++                    bool ok = true;
++                    switch (task.ear.op) {
++                        case SERVER_EAR_OP_ENCODE:
++                            res->rows = ear->encode(task.ear.pcm, err);
++                            ok = res->rows != nullptr;
++                            break;
++                        case SERVER_EAR_OP_READ:
++                            res->rows = ear->stream_read(task.ear.id, err);
++                            ok = res->rows != nullptr;
++                            break;
++                        case SERVER_EAR_OP_OPEN:
++                            ok = ear->stream_open(res->data, err);
++                            break;
++                        case SERVER_EAR_OP_PUSH:
++                            ok = ear->stream_push(task.ear.id, task.ear.pcm, task.ear.end, res->data, err);
++                            break;
++                        case SERVER_EAR_OP_LOAD:
++                            ok = ear->load(err);
++                            res->data = ear->status();
++                            break;
++                        case SERVER_EAR_OP_UNLOAD:
++                            ear->unload();
++                            res->data = ear->status();
++                            break;
++                        case SERVER_EAR_OP_STATUS:
++                            res->data = ear->status();
++                            break;
++                        default:
++                            ok  = false;
++                            err = { "unknown action", ERROR_TYPE_SERVER };
++                            break;
++                    }
++                    // a sound loads the ear again by itself
++                    ear_sync_tap();
++                    if (ok) {
++                        queue_results.send(std::move(res));
++                    } else {
++                        send_error(task, err.message, (error_type) err.type);
++                    }
++                } break;
+             case SERVER_TASK_TYPE_GET_LORA:
+                 {
+                     // TODO @ngxson : make lora_adapters a dedicated member of server_context
+@@ -4389,6 +4549,16 @@ private:
+                         // keep track how many tokens we can reuse from the previous state
+                         int n_past = 0;
+ 
++                        // the ear: where the last sound of the prompt ends
++                        slot.ear_pause_idx     = -1;
++                        slot.ear_pause_i_batch = -1;
++                        slot.ear_pause         = -1.0f;
++                        slot.ear_pause_sent    = false;
++                        if (!input_tokens.get_inject().empty()) {
++                            const auto & last = *input_tokens.get_inject().rbegin();
++                            slot.ear_pause_idx = (int32_t) (last.first + last.second.n) - 1;
++                        }
++
+                         // empty prompt passed -> release the slot and send empty response
+                         if (input_tokens.empty()) {
+                             SLT_WRN(slot, "%s", "empty prompt - releasing slot\n");
+@@ -4458,6 +4628,17 @@ private:
+                                 // reuse any previously computed tokens that are common with the new prompt
+                                 n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
+ 
++                                // the pause detector was read when the end of the sound was evaluated. If the cache has the
++                                // sound but not the reading, a request that asks for it evaluates the end again
++                                if (slot.ear_pause_idx >= 0 && n_past > slot.ear_pause_idx) {
++                                    const server_inject_span * span = slot.prompt.tokens.find_inject_end((size_t) slot.ear_pause_idx);
++                                    if (span && span->pause >= 0.0f) {
++                                        slot.ear_pause = span->pause;
++                                    } else if (slot.task->params.audio_pause && ear_tap_on) {
++                                        n_past = slot.ear_pause_idx;
++                                    }
++                                }
++
+                                 // the children start from the shared prefix, do not go past it
+                                 if (slot.task->n_tokens_shared > 0) {
+                                     n_past = std::min(n_past, slot.task->n_tokens_shared);
+@@ -4658,6 +4839,28 @@ private:
+ 
+                         slot.prompt.tokens.keep_first(n_past);
+ 
++                        // the rows of the sounds that are evaluated now: they take the place of the output of a layer
++                        if (ear) {
++                            llama_clear_layer_inject(ctx_tgt, slot.id, 0);
++                            bool ok = true;
++                            for (const auto & [start, span] : input_tokens.get_inject()) {
++                                if (start + span.n <= (size_t) n_past) {
++                                    continue; // the model has them
++                                }
++                                ok = ok && !span.rows->data.empty() &&
++                                    llama_set_layer_inject(ctx_tgt, ear->inject_layer, slot.id, (llama_pos) start, span.rows->data.data(), (int32_t) span.n);
++                            }
++                            if (!ok) {
++                                send_error(slot, "failed to give the sounds of the prompt to the model", ERROR_TYPE_SERVER);
++                                slot.release();
++                                return;
++                            }
++                        } else if (!input_tokens.get_inject().empty()) {
++                            send_error(slot, "this server has no ear (--ear)", ERROR_TYPE_NOT_SUPPORTED);
++                            slot.release();
++                            return;
++                        }
++
+                         // this is to signal the client that the request has started processing
+                         if (slot.task->params.stream) {
+                             if (slot.task->params.return_progress) {
+@@ -4841,6 +5044,10 @@ private:
+                         slot.set_batch_decision(batch, slot.prompt.n_tokens());
+                         slot.prompt.tokens.push_back(cur_tok);
+ 
++                        if (slot.prompt.n_tokens() - 1 == slot.ear_pause_idx) {
++                            slot.ear_pause_i_batch = batch.size() - 1;
++                        }
++
+                         // break at the last user message, or at user messages at least min step past the last checkpoint
+                         if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
+                             const auto pos = slot.prompt.n_tokens();
+@@ -4876,6 +5083,9 @@ private:
+                     // the number of tokens added to the batch for the current slot
+                     const auto n_tokens_cur = batch.size() - n_tokens_prev;
+ 
++                    // the sounds of the tokens that were added
++                    slot.prompt.tokens.sync_inject(input_tokens);
++
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 
+                     // hint the tokens of this batch and of the next one: the model can read what it needs for them (rows of a
+@@ -5272,6 +5482,22 @@ private:
+             }
+         });
+ 
++        // the pause detector: the state of the model at the last row of a sound
++        iterate(slots, [&](server_slot & slot) {
++            if (slot.ear_pause_i_batch < 0 || !is_inside_view(slot.ear_pause_i_batch)) {
++                return;
++            }
++            if (ear && ear_tap_on) {
++                const float * h = llama_get_embeddings_layer_inp(ctx_tgt, (uint32_t) ear->pause_layer + 1);
++                slot.ear_pause = ear->pause_score(h + (size_t) (slot.ear_pause_i_batch - off) * llama_model_n_embd(model_tgt));
++                if (server_inject_span * span = slot.prompt.tokens.find_inject_end((size_t) slot.ear_pause_idx)) {
++                    span->pause = slot.ear_pause;
++                }
++                SLT_DBG(slot, "ear: pause score %.4f at token %d\n", slot.ear_pause, slot.ear_pause_idx);
++            }
++            slot.ear_pause_i_batch = -1;
++        });
++
+         auto accept_special_token = [&](server_slot & slot, llama_token token) {
+             return params_base.special ||
+                 slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
+@@ -5704,7 +5930,7 @@ server_context_meta server_context::get_meta() const {
+         /* model_output_modalities */ server_model_output_modalities(impl->model_tgt, impl->has_cap_chat(), impl->has_cap_tts()),
+         /* has_mtmd                */ impl->mctx != nullptr,
+         /* has_inp_image           */ impl->chat_params.allow_image,
+-        /* has_inp_audio           */ impl->chat_params.allow_audio,
++        /* has_inp_audio           */ impl->chat_params.allow_audio || impl->chat_params.allow_ear,
+         /* has_inp_video           */ impl->chat_params.allow_video,
+         /* has_cap_chat            */ impl->has_cap_chat(),
+         /* has_cap_tts             */ impl->has_cap_tts(),
+@@ -5825,7 +6051,14 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+ 
+         if (chat_session.has_template()) {
+             // OAI compatible chat path, the session holds the rendered prompt split into template and user input parts
+-            inputs.push_back(tokenize_chat_prompt(ctx_server.vocab, ctx_server.mctx, chat_session, files, params.chat_input_special, ctx_server.init_opt));
++            // without an mmproj the media files are sounds for the ear
++            server_inject_resolver ear_resolver;
++            if (meta->chat_params.allow_ear) {
++                ear_resolver = [this, &req](const raw_buffer & file) {
++                    return ctx_server.ear_rows(file, req.should_stop);
++                };
++            }
++            inputs.push_back(tokenize_chat_prompt(ctx_server.vocab, ctx_server.mctx, chat_session, files, params.chat_input_special, ctx_server.init_opt, false, ear_resolver));
+         } else if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
+             // OAI compatible path with MTMD and a raw prompt string. TODO It can be moved to the path below.
+             inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
+@@ -5859,6 +6092,16 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+             task.id_slot = json_value(data, "id_slot", -1);
+             sse_ping_interval = task.params.sse_ping_interval;
+ 
++            // the pause detector reads the model at the end of a sound that ends the user message
++            task.params.audio_pause = json_value(data, "audio_pause", false);
++            if (task.params.audio_pause) {
++                const auto & sounds = task.tokens.get_inject();
++                const size_t end = sounds.empty() ? 0 : sounds.rbegin()->first + sounds.rbegin()->second.n;
++                if (sounds.empty() || end >= task.tokens.size() || !llama_vocab_is_eog(ctx_server.vocab, task.tokens[end])) {
++                    throw std::invalid_argument("audio_pause needs a user message that ends with a sound");
++                }
++            }
++
+             // OAI-compat
+             task.params.res_type          = res_type;
+             task.params.oaicompat_cmpl_id = completion_id;
+@@ -7111,6 +7354,65 @@ void server_routes::init_routes() {
+         return res;
+     };
+ 
++    // the ear of the model: live streams of speech, loading and unloading (see server-ear.h)
++    const auto ear_call = [this](const server_http_req & req, int op, const std::string & id, std::vector<float> && pcm, bool end) {
++        auto res = create_response();
++        if (!meta->chat_params.allow_ear) {
++            res->error(format_error_response("this server has no ear (--ear)", ERROR_TYPE_NOT_SUPPORTED));
++            return res;
++        }
++        auto & rd = res->rd;
++        {
++            server_task task(SERVER_TASK_TYPE_EAR);
++            task.id      = rd.get_new_id();
++            task.ear.op  = op;
++            task.ear.id  = id;
++            task.ear.pcm = std::move(pcm);
++            task.ear.end = end;
++            rd.post_task(std::move(task));
++        }
++        auto result = rd.next(req.should_stop);
++        if (!result) {
++            GGML_ASSERT(req.should_stop()); // connection was closed
++            return res;
++        }
++        if (result->is_error()) {
++            res->error(result->to_json());
++            return res;
++        }
++        res->ok(result->to_json());
++        return res;
++    };
++
++    this->post_audio_streams = [ear_call](const server_http_req & req) {
++        return ear_call(req, SERVER_EAR_OP_OPEN, "", {}, false);
++    };
++
++    // the body holds samples: 16 kHz, one channel, 16-bit little-endian
++    this->post_audio_stream_push = [ear_call](const server_http_req & req) {
++        std::vector<float> pcm;
++        server_ear_decode_pcm16(req.body, pcm);
++        return ear_call(req, SERVER_EAR_OP_PUSH, req.get_param("id"), std::move(pcm), false);
++    };
++
++    this->post_audio_stream_end = [ear_call](const server_http_req & req) {
++        std::vector<float> pcm;
++        server_ear_decode_pcm16(req.body, pcm);
++        return ear_call(req, SERVER_EAR_OP_PUSH, req.get_param("id"), std::move(pcm), true);
++    };
++
++    this->post_audio_load = [ear_call](const server_http_req & req) {
++        return ear_call(req, SERVER_EAR_OP_LOAD, "", {}, false);
++    };
++
++    this->post_audio_unload = [ear_call](const server_http_req & req) {
++        return ear_call(req, SERVER_EAR_OP_UNLOAD, "", {}, false);
++    };
++
++    this->get_audio_status = [ear_call](const server_http_req & req) {
++        return ear_call(req, SERVER_EAR_OP_STATUS, "", {}, false);
++    };
++
+     this->get_lora_adapters = [this](const server_http_req & req) {
+         auto res = create_response();
+ 
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+index 4bd8cf30a..752342c5e 100644
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -142,6 +142,12 @@ struct server_routes {
+     server_http_context::handler_t post_tts;
+     server_http_context::handler_t post_speech_oai;
+     server_http_context::handler_t post_systemone;
++    server_http_context::handler_t post_audio_streams;     // the ear: begin a live stream
++    server_http_context::handler_t post_audio_stream_push; // add samples to it
++    server_http_context::handler_t post_audio_stream_end;  // end it
++    server_http_context::handler_t post_audio_load;
++    server_http_context::handler_t post_audio_unload;
++    server_http_context::handler_t get_audio_status;
+     server_http_context::handler_t get_lora_adapters;
+     server_http_context::handler_t post_lora_adapters;
+ 
+diff --git a/tools/server/server-ear.cpp b/tools/server/server-ear.cpp
+new file mode 100644
+index 000000000..71052c4f6
+--- /dev/null
++++ b/tools/server/server-ear.cpp
+@@ -0,0 +1,339 @@
++#include "server-ear.h"
++
++#include "mtmd-helper.h"
++
++#include <algorithm>
++#include <cstring>
++#include <random>
++
++// a hash of words, for ids of rows and of sounds: equal data -> equal id, nothing else is asked of it
++static uint64_t hash_words(const void * data, size_t n_bytes, uint64_t seed) {
++    const uint8_t * p = (const uint8_t *) data;
++    uint64_t h = seed ^ (n_bytes * 0x9e3779b97f4a7c15ull);
++    size_t   i = 0;
++    for (; i + 8 <= n_bytes; i += 8) {
++        uint64_t w;
++        memcpy(&w, p + i, 8);
++        h = (h ^ w) * 0xff51afd7ed558ccdull;
++        h ^= h >> 29;
++    }
++    uint64_t w = 0;
++    memcpy(&w, p + i, n_bytes - i);
++    h = (h ^ w) * 0xc4ceb9fe1a85ec53ull;
++    h ^= h >> 32;
++    h *= 0x9e3779b97f4a7c15ull;
++    h ^= h >> 29;
++    return h;
++}
++
++bool server_ear_decode_file(const std::vector<uint8_t> & file, std::vector<float> & pcm) {
++    size_t  n       = 0;
++    float * samples = mtmd_helper_decode_audio(file.data(), file.size(), server_ear::SAMPLE_RATE, &n);
++    if (!samples) {
++        return false;
++    }
++    pcm.assign(samples, samples + n);
++    mtmd_helper_decode_audio_free(samples);
++    return true;
++}
++
++void server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm) {
++    const size_t n = body.size() / 2;
++    pcm.resize(n);
++    for (size_t i = 0; i < n; i++) {
++        const int16_t v = (int16_t) ((uint16_t) (uint8_t) body[2 * i] | (uint16_t) (uint8_t) body[2 * i + 1] << 8);
++        pcm[i] = v / 32768.0f;
++    }
++}
++
++server_ear::server_ear(const common_params & p) {
++    path               = p.ear.path;
++    params.path        = p.ear.path;
++    params.device      = p.ear.device;
++    params.experts_cpu = p.ear.experts_cpu;
++    params.adapter_cpu = p.ear.adapter_cpu;
++    params.n_ctx       = p.ear.n_ctx;
++    params.n_streams   = p.ear.n_streams;
++    params.n_threads   = p.cpuparams.n_threads > 0 ? p.cpuparams.n_threads : 4;
++    // the ear goes where the model is
++    if (params.device.empty() && !p.devices.empty() && p.devices.front()) {
++        params.device = ggml_backend_dev_name(p.devices.front());
++    }
++    max_streams = std::max(1, p.ear.n_streams);
++    use_pause   = p.ear.pause;
++}
++
++server_ear::~server_ear() {
++    unload();
++}
++
++const common_ear_info * server_ear::info() const {
++    return ear ? &common_ear_get_info(ear) : nullptr;
++}
++
++bool server_ear::load(server_ear_error & err) {
++    if (ear) {
++        return true;
++    }
++    if (path.empty()) {
++        err = { "this server has no ear (--ear)", ERROR_TYPE_NOT_SUPPORTED };
++        return false;
++    }
++    const int64_t t0 = ggml_time_us();
++    ear = common_ear_init(params);
++    if (!ear) {
++        err = { "failed to load the ear, see the log of the server", ERROR_TYPE_SERVER };
++        return false;
++    }
++    const auto & inf = common_ear_get_info(ear);
++    inject_layer = inf.inject_layer;
++    pause_layer  = inf.pause_layer;
++    n_embd       = inf.n_embd;
++    t_load_ms    = (ggml_time_us() - t0) / 1e3;
++    is_loaded.store(true);
++    SRV_INF("ear loaded in %.0f ms: %.1f MiB on the device, %.1f MiB in RAM, without its layers of the thinker\n", t_load_ms,
++            inf.n_bytes_dev / 1048576.0, inf.n_bytes_host / 1048576.0);
++    return true;
++}
++
++void server_ear::unload() {
++    if (!ear) {
++        return;
++    }
++    for (auto & [id, st] : streams) {
++        if (st.s) {
++            server_ear_error err;
++            if (!stream_end(st, err)) {
++                // it keeps the rows of its last read
++                common_ear_stream_free(st.s);
++                st.s = nullptr;
++            }
++        }
++    }
++    is_loaded.store(false);
++    common_ear_free(ear);
++    ear = nullptr;
++    SRV_INF("%s", "ear unloaded\n");
++}
++
++server_inject_rows_ptr server_ear::make_rows(std::vector<float> && data, size_t n_samples, std::vector<uint64_t> * ids_fixed, int64_t n_fixed) const {
++    auto rows = std::make_shared<server_inject_rows>();
++    rows->n       = (int64_t) (data.size() / n_embd);
++    rows->seconds = (double) n_samples / SAMPLE_RATE;
++    rows->ids.resize(rows->n);
++    for (int64_t i = 0; i < rows->n; i++) {
++        if (ids_fixed && i < (int64_t) ids_fixed->size()) {
++            rows->ids[i] = (*ids_fixed)[i];
++            continue;
++        }
++        const uint64_t id = hash_words(data.data() + (size_t) i * n_embd, (size_t) n_embd * sizeof(float), 0x45a1);
++        rows->ids[i] = id ? id : 1;
++        if (ids_fixed && i < n_fixed) {
++            ids_fixed->push_back(rows->ids[i]);
++        }
++    }
++    rows->data = std::move(data);
++    return rows;
++}
++
++server_inject_rows_ptr server_ear::encode(const std::vector<float> & pcm, server_ear_error & err) {
++    if (pcm.size() < (size_t) (MIN_SECONDS * SAMPLE_RATE)) {
++        err = { "the sound is too short", ERROR_TYPE_INVALID_REQUEST };
++        return nullptr;
++    }
++    if (pcm.size() > (size_t) (MAX_SECONDS * SAMPLE_RATE)) {
++        err = { "the sound is too long, it may be 5 minutes long", ERROR_TYPE_INVALID_REQUEST };
++        return nullptr;
++    }
++
++    const uint64_t key[2] = {
++        hash_words(pcm.data(), pcm.size() * sizeof(float), 1),
++        hash_words(pcm.data(), pcm.size() * sizeof(float), 0x9d2c5680),
++    };
++    for (auto it = cache.begin(); it != cache.end(); ++it) {
++        if (it->key[0] == key[0] && it->key[1] == key[1] && it->n_samples == pcm.size()) {
++            cache.splice(cache.begin(), cache, it);
++            return cache.front().rows;
++        }
++    }
++
++    if (!load(err)) {
++        return nullptr;
++    }
++    const int64_t      t0 = ggml_time_us();
++    std::vector<float> data;
++    if (!common_ear_encode(ear, pcm.data(), pcm.size(), data)) {
++        err = { "the ear failed on this sound, see the log of the server", ERROR_TYPE_SERVER };
++        return nullptr;
++    }
++    auto rows = make_rows(std::move(data), pcm.size(), nullptr, 0);
++    SRV_INF("ear: %.2f s of sound -> %d rows in %.1f ms\n", rows->seconds, (int) rows->n, (ggml_time_us() - t0) / 1e3);
++
++    cache.push_front({ { key[0], key[1] }, pcm.size(), rows });
++    cache_bytes += rows->data.size() * sizeof(float);
++    while (cache.size() > 1 && cache_bytes > CACHE_BYTES) {
++        cache_bytes -= cache.back().rows->data.size() * sizeof(float);
++        cache.pop_back();
++    }
++    return rows;
++}
++
++json server_ear::stream_json(const std::string & id, const stream & st) const {
++    return {
++        { "id",          id },
++        { "object",      "audio.stream" },
++        { "status",      st.s ? "open" : "ended" },
++        { "seconds",     (double) st.n_samples / SAMPLE_RATE },
++        { "sample_rate", SAMPLE_RATE },
++        { "format",      "pcm16" },
++    };
++}
++
++void server_ear::drop_idle() {
++    const int64_t now = ggml_time_ms();
++    for (auto it = streams.begin(); it != streams.end();) {
++        if (now - it->second.t_used_ms > IDLE_MS) {
++            SRV_INF("ear: stream %s was idle, dropped\n", it->first.c_str());
++            common_ear_stream_free(it->second.s);
++            it = streams.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
++
++bool server_ear::stream_open(json & out, server_ear_error & err) {
++    if (!load(err)) {
++        return false;
++    }
++    drop_idle();
++    // an ended stream makes room first, the one that was used last of all
++    while ((int) streams.size() >= max_streams) {
++        auto oldest = streams.end();
++        for (auto it = streams.begin(); it != streams.end(); ++it) {
++            if (!it->second.s && (oldest == streams.end() || it->second.t_used_ms < oldest->second.t_used_ms)) {
++                oldest = it;
++            }
++        }
++        if (oldest == streams.end()) {
++            err = { string_format("%d streams are open, end one first", max_streams), ERROR_TYPE_UNAVAILABLE };
++            return false;
++        }
++        streams.erase(oldest);
++    }
++
++    std::random_device rd;
++    std::string id;
++    do {
++        id = string_format("aud_%08x%08x", (unsigned) rd(), (unsigned) rd());
++    } while (streams.count(id));
++
++    stream st;
++    st.s         = common_ear_stream_init(ear, true);
++    st.t_used_ms = ggml_time_ms();
++    out = stream_json(id, st);
++    streams[id] = std::move(st);
++    return true;
++}
++
++bool server_ear::stream_end(stream & st, server_ear_error & err) {
++    if (!common_ear_stream_end(st.s)) {
++        err = { "the ear failed on this stream, see the log of the server", ERROR_TYPE_SERVER };
++        return false;
++    }
++    const float * r = common_ear_stream_rows(st.s);
++    const int64_t n = common_ear_stream_n_rows(st.s);
++    st.rows           = make_rows(std::vector<float>(r, r + (size_t) n * n_embd), (size_t) st.n_samples, &st.ids_fixed, 0);
++    st.n_samples_read = st.n_samples;
++    st.ids_fixed.clear();
++    common_ear_stream_free(st.s);
++    st.s = nullptr;
++    return true;
++}
++
++bool server_ear::stream_push(const std::string & id, const std::vector<float> & pcm, bool end, json & out, server_ear_error & err) {
++    drop_idle();
++    auto it = streams.find(id);
++    if (it == streams.end()) {
++        err = { "no such stream: " + id, ERROR_TYPE_INVALID_REQUEST };
++        return false;
++    }
++    stream & st = it->second;
++    st.t_used_ms = ggml_time_ms();
++    if (!st.s) {
++        if (pcm.empty() && end) {
++            out = stream_json(id, st); // ending twice is fine
++            return true;
++        }
++        err = { "the stream has ended", ERROR_TYPE_INVALID_REQUEST };
++        return false;
++    }
++    if (st.n_samples + (int64_t) pcm.size() > (int64_t) (MAX_SECONDS * SAMPLE_RATE)) {
++        err = { "a stream may be 5 minutes long", ERROR_TYPE_INVALID_REQUEST };
++        return false;
++    }
++    if (!pcm.empty()) {
++        if (!common_ear_stream_push(st.s, pcm.data(), pcm.size())) {
++            err = { "the ear failed on this stream, see the log of the server", ERROR_TYPE_SERVER };
++            return false;
++        }
++        st.n_samples += (int64_t) pcm.size();
++    }
++    if (end && !stream_end(st, err)) {
++        return false;
++    }
++    out = stream_json(id, st);
++    return true;
++}
++
++server_inject_rows_ptr server_ear::stream_read(const std::string & id, server_ear_error & err) {
++    drop_idle();
++    auto it = streams.find(id);
++    if (it == streams.end()) {
++        err = { "no such stream: " + id, ERROR_TYPE_INVALID_REQUEST };
++        return nullptr;
++    }
++    stream & st = it->second;
++    st.t_used_ms = ggml_time_ms();
++    if (st.n_samples < (int64_t) (MIN_SECONDS * SAMPLE_RATE)) {
++        err = { "nothing was said in the stream yet", ERROR_TYPE_INVALID_REQUEST };
++        return nullptr;
++    }
++    if (st.rows && st.n_samples_read == st.n_samples) {
++        return st.rows;
++    }
++    GGML_ASSERT(st.s);
++    std::vector<float> data;
++    int64_t            n_fixed = 0;
++    if (!common_ear_stream_read(st.s, data, &n_fixed)) {
++        err = { "the ear failed on this stream, see the log of the server", ERROR_TYPE_SERVER };
++        return nullptr;
++    }
++    st.rows           = make_rows(std::move(data), (size_t) st.n_samples, &st.ids_fixed, n_fixed);
++    st.n_samples_read = st.n_samples;
++    return st.rows;
++}
++
++float server_ear::pause_score(const float * hidden) const {
++    return ear ? common_ear_pause_score(ear, hidden) : -1.0f;
++}
++
++json server_ear::status() const {
++    json out = {
++        { "loaded", ear != nullptr },
++        { "file",   path },
++    };
++    if (ear) {
++        const auto & inf = common_ear_get_info(ear);
++        size_t n_open = 0;
++        for (const auto & [id, st] : streams) {
++            n_open += st.s != nullptr;
++        }
++        out["device"]       = inf.has_gpu ? params.device : "CPU";
++        out["experts"]      = params.experts_cpu || !inf.has_gpu ? "RAM" : "device";
++        out["load_ms"]      = t_load_ms;
++        out["streams"]      = streams.size();
++        out["streams_open"] = n_open;
++    }
++    return out;
++}
+diff --git a/tools/server/server-ear.h b/tools/server/server-ear.h
+new file mode 100644
+index 000000000..a83a54c05
+--- /dev/null
++++ b/tools/server/server-ear.h
+@@ -0,0 +1,106 @@
++#pragma once
++
++// The ear of Qwen4-35B-A3B in the server: sounds in messages and live streams of speech (see common/ear.h).
++// Everything but loaded() and configured() runs on the thread of the main loop, as tasks of type SERVER_TASK_TYPE_EAR.
++
++#include "server-common.h"
++
++#include "ear.h"
++
++#include <atomic>
++#include <list>
++#include <map>
++#include <string>
++#include <vector>
++
++enum server_ear_op {
++    SERVER_EAR_OP_ENCODE, // a whole sound -> rows
++    SERVER_EAR_OP_OPEN,   // begin a live stream
++    SERVER_EAR_OP_PUSH,   // add samples to a stream, and maybe end it
++    SERVER_EAR_OP_READ,   // rows of a stream, as if it ended now
++    SERVER_EAR_OP_LOAD,
++    SERVER_EAR_OP_UNLOAD,
++    SERVER_EAR_OP_STATUS,
++};
++
++struct server_ear_error {
++    std::string message;
++    int         type = 0; // error_type
++};
++
++struct server_ear {
++    static constexpr int     SAMPLE_RATE = 16000;
++    static constexpr double  MAX_SECONDS = 300.0;          // a sound may be 5 minutes long
++    static constexpr double  MIN_SECONDS = 0.1;
++    static constexpr int64_t IDLE_MS     = 10 * 60 * 1000; // a stream that nobody used for so long is dropped
++    static constexpr size_t  CACHE_BYTES = 256u << 20;     // rows of the last sounds, so a conversation does not hear them again
++
++    explicit server_ear(const common_params & params);
++    ~server_ear();
++
++    bool configured() const { return !path.empty(); }
++    bool loaded() const { return is_loaded.load(); }
++
++    // nullptr while the ear is not loaded
++    const common_ear_info * info() const;
++
++    bool load(server_ear_error & err);
++    // ends the open streams: what they heard stays
++    void unload();
++
++    server_inject_rows_ptr encode(const std::vector<float> & pcm, server_ear_error & err);
++
++    bool stream_open(json & out, server_ear_error & err);
++    bool stream_push(const std::string & id, const std::vector<float> & pcm, bool end, json & out, server_ear_error & err);
++    server_inject_rows_ptr stream_read(const std::string & id, server_ear_error & err);
++
++    // hidden: mean of the streams of the model at the last row of a sound, after the layer of the pause detector
++    // < 0 while the ear is not loaded
++    float pause_score(const float * hidden) const;
++
++    json status() const;
++
++    // what the model must be told to take the rows
++    int32_t inject_layer = 3;
++    int32_t pause_layer  = 14;
++    int32_t n_embd       = 0;
++    bool    use_pause    = true;
++
++private:
++    struct stream {
++        common_ear_stream *    s = nullptr; // nullptr once the stream ended
++        int64_t                n_samples = 0;
++        int64_t                t_used_ms = 0;
++        server_inject_rows_ptr rows;        // of the last read
++        int64_t                n_samples_read = -1;
++        std::vector<uint64_t>  ids_fixed;   // ids of the rows that do not change anymore
++    };
++
++    struct cache_entry {
++        uint64_t               key[2];
++        size_t                 n_samples;
++        server_inject_rows_ptr rows;
++    };
++
++    json stream_json(const std::string & id, const stream & st) const;
++    bool stream_end(stream & st, server_ear_error & err);
++    void drop_idle();
++    server_inject_rows_ptr make_rows(std::vector<float> && data, size_t n_samples, std::vector<uint64_t> * ids_fixed, int64_t n_fixed) const;
++
++    common_ear_params  params;
++    std::string        path;
++    common_ear *       ear = nullptr;
++    std::atomic<bool>  is_loaded { false };
++    int                max_streams = 16;
++    double             t_load_ms = 0.0;
++
++    std::map<std::string, stream> streams;
++    std::list<cache_entry>        cache;
++    size_t                        cache_bytes = 0;
++};
++
++// an audio file (wav, mp3, flac) -> mono samples at 16 kHz, false if it is none
++bool server_ear_decode_file(const std::vector<uint8_t> & file, std::vector<float> & pcm);
++
++// the body of a stream route: 16-bit little-endian samples
++void server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm);
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index eb668d84f..f010a145c 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -361,6 +361,9 @@ json server_task_result_cmpl_final::to_json_non_oaicompat() {
+     if (!stream && !probs_output.empty()) {
+         res["completion_probabilities"] = completion_token_output::probs_vector_to_json(probs_output, post_sampling_probs);
+     }
++    if (audio_pause > -1.5f) {
++        res["audio_pause"] = audio_pause < 0.0f ? json(nullptr) : json(audio_pause);
++    }
+     return response_fields.empty() ? res : json_get_nested_values(response_fields, res);
+ }
+ 
+@@ -450,6 +453,10 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
+         {"id", oaicompat_cmpl_id}
+     };
+ 
++    if (audio_pause > -1.5f) {
++        res["audio_pause"] = audio_pause < 0.0f ? json(nullptr) : json(audio_pause);
++    }
++
+     // extra fields for debugging purposes
+     if (verbose) {
+         res["__verbose"] = to_json_non_oaicompat();
+@@ -524,6 +531,24 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
+         deltas.front()["__verbose"] = to_json_non_oaicompat();
+     }
+ 
++    // the pause detector comes in a chunk of its own, if no token went out with it before
++    if (audio_pause > -1.5f) {
++        json out = json::array();
++        out.push_back(json {
++            {"choices",            json::array()},
++            {"created",            t},
++            {"id",                 oaicompat_cmpl_id},
++            {"model",              oaicompat_model},
++            {"system_fingerprint", std::string(llama_build_info())},
++            {"object",             "chat.completion.chunk"},
++            {"audio_pause",        audio_pause < 0.0f ? json(nullptr) : json(audio_pause)},
++        });
++        for (auto & delta : deltas) {
++            out.push_back(std::move(delta));
++        }
++        deltas = std::move(out);
++    }
++
+     return deltas;
+ }
+ 
+@@ -1248,6 +1273,19 @@ json server_task_result_cmpl_partial::to_json_oaicompat_chat() {
+         }
+     }
+ 
++    // the pause detector comes in a chunk of its own, before the first token
++    if (audio_pause > -1.5f) {
++        deltas.insert(deltas.begin(), json {
++            {"choices",            json::array()},
++            {"created",            t},
++            {"id",                 oaicompat_cmpl_id},
++            {"model",              oaicompat_model},
++            {"system_fingerprint", std::string(llama_build_info())},
++            {"object",             "chat.completion.chunk"},
++            {"audio_pause",        audio_pause < 0.0f ? json(nullptr) : json(audio_pause)},
++        });
++    }
++
+     return deltas;
+ }
+ 
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 76ef70b69..2ada5e851 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -32,6 +32,7 @@ enum server_task_type {
+     SERVER_TASK_TYPE_GET_LORA,
+     SERVER_TASK_TYPE_SET_LORA,
+     SERVER_TASK_TYPE_TTS,
++    SERVER_TASK_TYPE_EAR, // a sound for the ear of the model, see server-ear.h
+ };
+ 
+ // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
+@@ -83,6 +84,7 @@ struct task_params {
+     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
+     bool return_tokens   = false;
+     bool return_progress = false;
++    bool audio_pause     = false; // reply with the pause detector's score at the end of the last sound
+ 
+     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables
+ 
+@@ -256,6 +258,15 @@ struct server_task {
+     // used by SERVER_TASK_TYPE_TTS
+     mtmd_helper::gen_audio::inp tts_inp;
+ 
++    // used by SERVER_TASK_TYPE_EAR
++    struct ear_action {
++        int                op = 0;      // server_ear_op
++        std::string        id;          // stream
++        std::vector<float> pcm;         // mono samples at 16 kHz
++        bool               end = false; // the stream ends behind these samples
++    };
++    ear_action ear;
++
+     server_task() = default;
+ 
+     server_task(server_task_type type) : type(type) {}
+@@ -416,6 +427,9 @@ struct completion_token_output {
+ };
+ 
+ struct server_task_result_cmpl_final : server_task_result {
++    // pause detector at the end of the last sound: below -1.5 not asked for (or already sent), below 0 not known
++    float audio_pause = -2.0f;
++
+     common_chat_input content;
+     llama_tokens tokens;
+ 
+@@ -501,6 +515,9 @@ struct server_task_result_cmpl_partial : server_task_result {
+     bool post_sampling_probs;
+     bool is_progress = false;
+     bool is_begin = false; // whether to send 200 status to HTTP client (begin of SSE stream)
++
++    // pause detector at the end of the last sound: below -1.5 not asked for, below 0 not known
++    float audio_pause = -2.0f;
+                            // ref: https://github.com/ggml-org/llama.cpp/pull/23884
+     bool audio_commit_drained = false; // realtime: non-final commit has fully decoded
+     completion_token_output prob_output;
+@@ -699,6 +716,13 @@ struct server_task_result_apply_lora : server_task_result {
+     virtual json to_json() override;
+ };
+ 
++struct server_task_result_ear : server_task_result {
++    json                   data; // the answer of the route
++    server_inject_rows_ptr rows; // of a sound or of a stream
++
++    virtual json to_json() override { return data; }
++};
++
+ // used exclusively by router mode
+ struct server_task_result_router : server_task_result {
+     json data;
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index 0a0c5ce4a..70c0427aa 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -218,6 +218,12 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
+     ctx_http.post("/tts",                      ex_wrapper(routes.post_tts));
+     ctx_http.post("/v1/audio/speech",          ex_wrapper(routes.post_speech_oai));
+     ctx_http.post("/audio/speech",             ex_wrapper(routes.post_speech_oai));
++    ctx_http.post("/v1/audio/streams",         ex_wrapper(routes.post_audio_streams));     // the ear (--ear): live speech
++    ctx_http.post("/v1/audio/streams/:id",     ex_wrapper(routes.post_audio_stream_push));
++    ctx_http.post("/v1/audio/streams/:id/end", ex_wrapper(routes.post_audio_stream_end));
++    ctx_http.post("/v1/audio/load",            ex_wrapper(routes.post_audio_load));
++    ctx_http.post("/v1/audio/unload",          ex_wrapper(routes.post_audio_unload));
++    ctx_http.get ("/v1/audio/status",          ex_wrapper(routes.get_audio_status));
+     ctx_http.ws  ("/v1/realtime",              routes.ws_realtime);
+     ctx_http.post("/v1/messages",              ex_wrapper(routes.post_anthropic_messages)); // anthropic messages API
+     ctx_http.post("/infill",                   ex_wrapper(routes.post_infill));
+@@ -633,6 +639,19 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
+     routes.post_chat_completions_tok   = models_routes->proxy_post;
+     routes.post_responses_tok_oai      = models_routes->proxy_post;
+     routes.get_lora_adapters           = models_routes->proxy_get;
++    // the streams of an ear live in one model server and their samples name no model: not through the router
++    const server_http_context::handler_t no_ear = [](const server_http_req &) {
++        auto res = std::make_unique<server_http_res>();
++        res->status = 501;
++        res->data   = safe_json_to_str({{ "error", format_error_response("the routes of the ear are not served by a router, ask the server of the model", ERROR_TYPE_NOT_SUPPORTED) }});
++        return res;
++    };
++    routes.post_audio_streams          = no_ear;
++    routes.post_audio_stream_push      = no_ear;
++    routes.post_audio_stream_end       = no_ear;
++    routes.post_audio_load             = no_ear;
++    routes.post_audio_unload           = no_ear;
++    routes.get_audio_status            = no_ear;
+     routes.post_lora_adapters          = models_routes->proxy_post;
+     routes.get_slots                   = models_routes->proxy_get;
+     routes.post_slots                  = models_routes->proxy_post;
+-- 
+2.56.1
+

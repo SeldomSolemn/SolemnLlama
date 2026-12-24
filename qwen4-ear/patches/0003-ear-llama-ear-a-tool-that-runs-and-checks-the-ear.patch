@@ -1,0 +1,817 @@
+From 598b4975a39264faf05bcddf58bd408156164727 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:07:43 -0600
+Subject: [PATCH 3/6] ear : llama-ear, a tool that runs and checks the ear
+
+Rows of wav files, whole or in live pieces, with the results of each stage in files for a comparison with the
+PyTorch reference. With -m, Qwen4 answers the sound. --requantize writes the ear with other tensor types.
+---
+ tools/CMakeLists.txt     |   1 +
+ tools/ear/CMakeLists.txt |   7 +
+ tools/ear/README.md      |  83 +++++
+ tools/ear/ear.cpp        | 677 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 768 insertions(+)
+ create mode 100644 tools/ear/CMakeLists.txt
+ create mode 100644 tools/ear/README.md
+ create mode 100644 tools/ear/ear.cpp
+
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index 57d53df25..fad146da9 100644
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -28,6 +28,7 @@ else()
+         add_subdirectory(server)
+     endif()
+     add_subdirectory(tokenize)
++    add_subdirectory(ear)
+     add_subdirectory(tts)
+     add_subdirectory(mtmd)
+     if (GGML_RPC)
+diff --git a/tools/ear/CMakeLists.txt b/tools/ear/CMakeLists.txt
+new file mode 100644
+index 000000000..28434f90a
+--- /dev/null
++++ b/tools/ear/CMakeLists.txt
+@@ -0,0 +1,7 @@
++set(TARGET llama-ear)
++add_executable(${TARGET} ear.cpp)
++if(LLAMA_TOOLS_INSTALL)
++    install(TARGETS ${TARGET} RUNTIME)
++endif()
++target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
++target_compile_features(${TARGET} PRIVATE cxx_std_17)
+diff --git a/tools/ear/README.md b/tools/ear/README.md
+new file mode 100644
+index 000000000..b606c013e
+--- /dev/null
++++ b/tools/ear/README.md
+@@ -0,0 +1,83 @@
++# The Qwen4 streaming ear
++
++The ear lets Qwen4-35B-A3B hear speech without a speech-to-text step and without a change to its weights. It is a
++separate GGUF file (`qwen4-ear-v2-*.gguf`): an audio encoder, five thinker layers and an adapter. For every 80 ms of
++sound it makes one row of 8192 numbers. The model reads a sound as a run of newline tokens, and each row takes the
++place of what layer 3 of the model put out for one of these tokens. A small detector reads the output of layer 14 at
++the last row and says whether the speaker has finished (0 to 1).
++
++| Part | Where |
++| --- | --- |
++| The ear: mel, encoder, thinker layers, adapter, live sounds | `common/ear.h`, `common/ear.cpp` |
++| Rows that replace the output of a layer | `llama_set_layer_inject()` in `src/llama-ext.h` |
++| The server: sounds in messages, live streams, pause detector | `tools/server/server-ear.h`, `server-ear.cpp` |
++| This tool | `tools/ear/ear.cpp` |
++
++## llama-ear
++
++```sh
++# rows of a sound, with the results of every stage in a folder (for a comparison with the reference)
++llama-ear --ear qwen4-ear-v2-Q8_0.gguf --wav clip.wav --dump out/
++
++# the same sound in pieces of 320 ms, as a live sound comes in
++llama-ear --ear qwen4-ear-v2-Q8_0.gguf --wav clip.wav --live 320
++
++# let Qwen4 answer the sound
++llama-ear --ear qwen4-ear-v2-Q8_0.gguf --ear-experts-cpu -m Qwen4-35B-A3B.gguf -ngl 99 --wav clip.wav --temp 0
++
++# another quantization of the ear (the encoder and the thinker layers each get a type)
++llama-ear --ear qwen4-ear-v2-F16.gguf --requantize qwen4-ear-v2-Q4_K.gguf --type Q4_K --type-enc Q8_0
++```
++
++Other flags of the tool: `--repeat N` (time the sound N times), `--probe FILE` (check the pause detector with a known
++state), `--system TEXT`, `--text TEXT` (text after the sound), `--think`.
++
++## Flags of the ear (tool and server)
++
++| Flag | Meaning |
++| --- | --- |
++| `--ear FILE` | the ear GGUF |
++| `--ear-device DEV` | device of the ear, `none` for the CPU (default: the device of the model) |
++| `--ear-experts-cpu` | keep the experts of the thinker layers in RAM, the rest on the device |
++| `--ear-adapter-cpu` | keep the adapter in RAM |
++| `--ear-ctx N` | rows that the thinker layers keep, shared by the live sounds (default 4096, 5 minutes) |
++| `--ear-streams N` | live sounds that the server keeps (default 16) |
++| `--no-ear-pause` | do not read the pause detector |
++
++## The server
++
++With `--ear FILE` the server takes sounds for the model. It needs a Qwen4 model and no `--mmproj`.
++
++A sound in a message of `/v1/chat/completions` (wav, mp3 or flac, any sample rate):
++
++```json
++{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}]}
++```
++
++`{"type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,..."}}` works the same way. Text parts may follow the
++sound. A second of sound takes about 13 tokens of the prompt.
++
++Live speech (16 kHz, one channel, 16-bit little-endian samples, in pieces of any size):
++
++| Request | Result |
++| --- | --- |
++| `POST /v1/audio/streams` | begins a stream, the reply has its `id` |
++| `POST /v1/audio/streams/ID` | the body holds samples that are added |
++| `POST /v1/audio/streams/ID/end` | ends the stream (the body may hold the last samples) |
++| `GET /v1/audio/status` | says if the ear is loaded and how many streams there are |
++| `POST /v1/audio/unload`, `POST /v1/audio/load` | free or load the ear (a new sound loads it by itself) |
++
++Each stream reply looks like this:
++`{"id": "aud_...", "object": "audio.stream", "status": "open", "seconds": 1.92, "sample_rate": 16000, "format": "pcm16"}`.
++
++A message names a stream with `{"type": "audio_stream", "audio_stream": {"id": "aud_..."}}`. Before the end of the
++stream the part stands for all that was said so far, and a later request evaluates only the rows that are new. After
++the end the part stays valid in later turns. The server keeps 16 streams, drops a stream that was not used for 10
++minutes, and a stream may be 5 minutes long.
++
++`"audio_pause": true` in a chat request adds `audio_pause` to the reply: near 1 the speaker has finished, near 0 the
++speaker goes on. The last user message must end with a sound. In a streamed reply the score comes in a chunk of its
++own before the first token. With `"max_tokens": 1` the request is a cheap check while the speaker talks.
++
++Limits: the routes of the ear are not served through the router mode, the token count route does not take sounds, and
++the pause detector is off next to a DFlash drafter.
+diff --git a/tools/ear/ear.cpp b/tools/ear/ear.cpp
+new file mode 100644
+index 000000000..13d0d250e
+--- /dev/null
++++ b/tools/ear/ear.cpp
+@@ -0,0 +1,677 @@
++// llama-ear: test and measure the streaming ear for Qwen4-35B-A3B (common/ear.h)
++//
++//   llama-ear --ear EAR.gguf --wav clip.wav [--dump DIR] [--live MS]      the ear alone
++//   llama-ear --ear EAR.gguf --wav clip.wav -m QWEN4.gguf [...]            the ear and the model: answer the clip
++//   llama-ear --ear EAR.gguf --probe hidden.bin                            pause detector on 8192 floats
++//   llama-ear --ear EAR.gguf --requantize OUT.gguf --type Q4_K             write the ear with other weight types
++
++#include "arg.h"
++#include "common.h"
++#include "ear.h"
++#include "log.h"
++#include "sampling.h"
++
++#include "ggml.h"
++#include "ggml-cpp.h"
++#include "gguf.h"
++#include "llama-cpp.h"
++#include "../../src/llama-ext.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <thread>
++#include <vector>
++
++struct tool_params {
++    std::vector<std::string> wavs;
++    std::string dump_dir;
++    std::string probe;
++    std::string requantize;
++    std::string type      = "Q4_K";
++    std::string type_enc;            // type of the audio encoder, default: the same
++    std::string system    = "You are a helpful voice assistant. Reply briefly.";
++    std::string text;
++    int         live_ms   = 0;
++    bool        think     = false;
++    int         repeat    = 1;
++};
++
++static void usage(const char * prog) {
++    printf("usage: %s --ear EAR.gguf [options] [llama options, e.g. -m MODEL -ngl 99]\n"
++           "  --wav FILE[,FILE...]   16-bit or float WAV files to hear\n"
++           "  --dump DIR             write the stages of each clip as raw float32 files (mel, encoder_rows, ear_states, adapter_rows)\n"
++           "  --live MS              also send each clip as a live sound in pieces of MS ms, and compare\n"
++           "  --repeat N             hear each clip N times (timing)\n"
++           "  --probe FILE           raw float32 file of the model's 8192-wide state: print the pause score\n"
++           "  --system TEXT          system prompt (with -m)\n"
++           "  --text TEXT            text after the sound in the user turn (with -m)\n"
++           "  --think                leave the model's thinking on (with -m)\n"
++           "  --requantize OUT       write the ear to OUT with the weights in --type\n"
++           "  --type TYPE            Q4_K, Q5_K, Q6_K, Q8_0, Q4_0, F16 ... (default: Q4_K)\n"
++           "  --type-enc TYPE        type for the audio encoder (default: --type)\n",
++           prog);
++}
++
++static std::vector<std::string> split(const std::string & s, char c) {
++    std::vector<std::string> out;
++    size_t at = 0;
++    while (at <= s.size()) {
++        const size_t e = s.find(c, at);
++        out.push_back(s.substr(at, e == std::string::npos ? std::string::npos : e - at));
++        if (e == std::string::npos) {
++            break;
++        }
++        at = e + 1;
++    }
++    return out;
++}
++
++// RIFF WAV, 16/24/32-bit PCM or 32-bit float -> mono float at 16 kHz (linear resampling)
++static bool read_wav(const std::string & path, std::vector<float> & out) {
++    std::ifstream f(path, std::ios::binary);
++    if (!f) {
++        LOG_ERR("cannot open %s\n", path.c_str());
++        return false;
++    }
++    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++    auto u16 = [&](size_t o) { return (uint32_t) d[o] | (uint32_t) d[o + 1] << 8; };
++    auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
++    if (d.size() < 12 || memcmp(d.data(), "RIFF", 4) != 0 || memcmp(d.data() + 8, "WAVE", 4) != 0) {
++        LOG_ERR("%s is not a WAV file\n", path.c_str());
++        return false;
++    }
++    uint32_t fmt = 0, n_ch = 0, rate = 0, bits = 0;
++    size_t   data_at = 0, data_n = 0;
++    for (size_t o = 12; o + 8 <= d.size();) {
++        const uint32_t n = u32(o + 4);
++        if (memcmp(d.data() + o, "fmt ", 4) == 0 && o + 24 <= d.size()) {
++            fmt  = u16(o + 8);
++            n_ch = u16(o + 10);
++            rate = u32(o + 12);
++            bits = u16(o + 22);
++            if (fmt == 0xFFFE && o + 34 <= d.size()) {
++                fmt = u16(o + 32); // extensible
++            }
++        } else if (memcmp(d.data() + o, "data", 4) == 0) {
++            data_at = o + 8;
++            data_n  = std::min<size_t>(n, d.size() - data_at);
++            break;
++        }
++        o += 8 + n + (n & 1);
++    }
++    if (!data_at || !n_ch || !rate || (fmt != 1 && fmt != 3) || (fmt == 3 && bits != 32) || (fmt == 1 && bits != 16 && bits != 24 && bits != 32)) {
++        LOG_ERR("%s: unsupported WAV format\n", path.c_str());
++        return false;
++    }
++    const size_t bs = bits / 8, n_frames = data_n / (bs * n_ch);
++    std::vector<float> mono(n_frames);
++    for (size_t i = 0; i < n_frames; i++) {
++        double acc = 0.0;
++        for (uint32_t c = 0; c < n_ch; c++) {
++            const uint8_t * p = d.data() + data_at + (i * n_ch + c) * bs;
++            if (fmt == 3) {
++                float v;
++                memcpy(&v, p, 4);
++                acc += v;
++            } else if (bits == 16) {
++                acc += (int16_t) (p[0] | p[1] << 8) / 32768.0;
++            } else if (bits == 24) {
++                acc += (int32_t) ((uint32_t) p[0] << 8 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 24) / 2147483648.0;
++            } else {
++                int32_t v;
++                memcpy(&v, p, 4);
++                acc += v / 2147483648.0;
++            }
++        }
++        mono[i] = (float) (acc / n_ch);
++    }
++    if (rate == 16000) {
++        out = std::move(mono);
++        return true;
++    }
++    const size_t n_out = (size_t) ((double) n_frames * 16000.0 / rate);
++    out.resize(n_out);
++    for (size_t i = 0; i < n_out; i++) {
++        const double x = (double) i * rate / 16000.0;
++        const size_t a = (size_t) x, b = std::min(a + 1, n_frames - 1);
++        out[i] = (float) (mono[a] + (mono[b] - mono[a]) * (x - a));
++    }
++    return true;
++}
++
++static void write_f32(const std::string & path, const std::vector<float> & v) {
++    std::ofstream f(path, std::ios::binary);
++    f.write((const char *) v.data(), (std::streamsize) (v.size() * sizeof(float)));
++}
++
++static std::string stem(const std::string & path) {
++    const size_t a = path.find_last_of('/');
++    const size_t b = path.find_last_of('.');
++    return path.substr(a == std::string::npos ? 0 : a + 1, b == std::string::npos ? std::string::npos : b - (a == std::string::npos ? 0 : a + 1));
++}
++
++static double mean_norm(const float * rows, int64_t n, int64_t d) {
++    double acc = 0.0;
++    for (int64_t i = 0; i < n; i++) {
++        double sq = 0.0;
++        for (int64_t j = 0; j < d; j++) {
++            sq += (double) rows[i * d + j] * rows[i * d + j];
++        }
++        acc += std::sqrt(sq);
++    }
++    return n ? acc / n : 0.0;
++}
++
++//
++// requantize
++//
++
++static bool requantize(const std::string & src_path, const std::string & dst_path, const std::string & type_name, const std::string & type_enc_name) {
++    // by the name of the type, in any case: Q4_K, q5_k, f16 ... and the usual file type names
++    auto find_type = [](std::string name) {
++        auto lower = [](std::string s) {
++            for (auto & c : s) {
++                c = (char) tolower((unsigned char) c);
++            }
++            return s;
++        };
++        name = lower(name);
++        for (const char * suffix : { "_m", "_s", "_l" }) {
++            if (name.size() > 5 && name.compare(name.size() - 2, 2, suffix) == 0 && name.find("_k") != std::string::npos) {
++                name.resize(name.size() - 2);
++            }
++        }
++        for (int i = 0; i < GGML_TYPE_COUNT; i++) {
++            const char * n = ggml_type_name((ggml_type) i);
++            if (n && name == lower(n)) {
++                return (ggml_type) i;
++            }
++        }
++        return GGML_TYPE_COUNT;
++    };
++    const ggml_type type     = find_type(type_name);
++    const ggml_type type_enc = type_enc_name.empty() ? type : find_type(type_enc_name);
++    if (type == GGML_TYPE_COUNT || type_enc == GGML_TYPE_COUNT) {
++        LOG_ERR("unknown type\n");
++        return false;
++    }
++
++    ggml_context *   meta    = nullptr;
++    gguf_init_params gparams = { /*no_alloc =*/ true, /*ctx =*/ &meta };
++    gguf_context_ptr src(gguf_init_from_file(src_path.c_str(), gparams));
++    ggml_context_ptr meta_ptr(meta);
++    if (!src) {
++        LOG_ERR("failed to read %s\n", src_path.c_str());
++        return false;
++    }
++    std::ifstream fin(src_path, std::ios::binary);
++
++    gguf_context_ptr dst(gguf_init_empty());
++    gguf_set_kv(dst.get(), src.get());
++    gguf_set_val_str(dst.get(), "qwen4_ear.quantization", (std::string(ggml_type_name(type)) + (type_enc != type ? std::string("+enc:") + ggml_type_name(type_enc) : "")).c_str());
++
++    const int64_t n_tensors = gguf_get_n_tensors(src.get());
++    std::vector<ggml_type> new_types(n_tensors);
++    for (int64_t i = 0; i < n_tensors; i++) {
++        const std::string   name = gguf_get_tensor_name(src.get(), i);
++        const ggml_tensor * t    = ggml_get_tensor(meta, name.c_str());
++        const bool is_enc  = name.rfind("a.", 0) == 0 || name.rfind("mm.a.", 0) == 0;
++        const bool is_blk  = name.rfind("ear.blk.", 0) == 0;
++        const bool weight  = name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0;
++        // the linear weights of the encoder and of the thinker layers; convs, norms, biases, the router gates, the adapter,
++        // the prompt rows and the pause detector keep their types
++        const bool quant = weight && ggml_n_dims(t) >= 2 && (is_enc || is_blk) &&
++            name.find("conv2d") == std::string::npos && name.find("ffn_gate_inp") == std::string::npos && name.find("norm") == std::string::npos;
++        ggml_type nt = quant ? (is_enc ? type_enc : type) : t->type;
++        if (quant && t->ne[0] % ggml_blck_size(nt) != 0) {
++            nt = GGML_TYPE_F16;
++        }
++        new_types[i] = nt;
++        gguf_add_tensor(dst.get(), t);
++        if (nt != t->type) {
++            gguf_set_tensor_type(dst.get(), name.c_str(), nt); // also moves the offsets of the tensors behind it
++        }
++    }
++
++    std::ofstream fout(dst_path, std::ios::binary);
++    if (!fout) {
++        LOG_ERR("cannot write %s\n", dst_path.c_str());
++        return false;
++    }
++    const size_t meta_size = gguf_get_meta_size(dst.get());
++    {
++        std::vector<uint8_t> pad(meta_size, 0);
++        fout.write((const char *) pad.data(), (std::streamsize) pad.size());
++    }
++
++    const int      n_threads = std::max(1u, std::thread::hardware_concurrency() / 2);
++    const size_t   align     = gguf_get_alignment(dst.get());
++    std::vector<uint8_t> raw, out;
++    std::vector<float>   f32;
++    size_t total_in = 0, total_out = 0;
++    for (int64_t i = 0; i < n_tensors; i++) {
++        const std::string   name = gguf_get_tensor_name(src.get(), i);
++        const ggml_tensor * t    = ggml_get_tensor(meta, name.c_str());
++        raw.resize(ggml_nbytes(t));
++        fin.seekg((std::streamoff) (gguf_get_data_offset(src.get()) + gguf_get_tensor_offset(src.get(), i)), std::ios::beg);
++        if (!fin.read((char *) raw.data(), (std::streamsize) raw.size())) {
++            LOG_ERR("failed to read %s\n", name.c_str());
++            return false;
++        }
++        const uint8_t * data   = raw.data();
++        size_t          n_data = raw.size();
++        if (new_types[i] != t->type) {
++            const int64_t n_el = ggml_nelements(t);
++            f32.resize(n_el);
++            if (t->type == GGML_TYPE_F32) {
++                memcpy(f32.data(), raw.data(), raw.size());
++            } else if (t->type == GGML_TYPE_F16) {
++                ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), f32.data(), n_el);
++            } else {
++                const auto * traits = ggml_get_type_traits(t->type);
++                if (!traits || !traits->to_float) {
++                    LOG_ERR("cannot read the type of %s\n", name.c_str());
++                    return false;
++                }
++                traits->to_float(raw.data(), f32.data(), n_el);
++            }
++            const int64_t n_per_row = t->ne[0];
++            const int64_t n_rows    = n_el / n_per_row;
++            out.resize(ggml_row_size(new_types[i], n_per_row) * n_rows);
++            ggml_quantize_init(new_types[i]);
++            // rows in parallel
++            std::vector<std::thread> workers;
++            const int64_t rows_per = (n_rows + n_threads - 1) / n_threads;
++            for (int w = 0; w < n_threads; w++) {
++                const int64_t r0 = w * rows_per, r1 = std::min(n_rows, r0 + rows_per);
++                if (r0 >= r1) {
++                    break;
++                }
++                workers.emplace_back([&, r0, r1] {
++                    ggml_quantize_chunk(new_types[i], f32.data(), out.data(), r0 * n_per_row, r1 - r0, n_per_row, nullptr);
++                });
++            }
++            for (auto & w : workers) {
++                w.join();
++            }
++            data   = out.data();
++            n_data = out.size();
++            printf("%-40s %6s -> %-6s %8.2f MiB -> %8.2f MiB\n", name.c_str(), ggml_type_name(t->type), ggml_type_name(new_types[i]),
++                   raw.size() / 1048576.0, n_data / 1048576.0);
++        }
++        total_in  += raw.size();
++        total_out += n_data;
++        fout.write((const char *) data, (std::streamsize) n_data);
++        const size_t pad = (align - n_data % align) % align;
++        for (size_t p = 0; p < pad; p++) {
++            fout.put(0);
++        }
++    }
++    {
++        std::vector<uint8_t> m(meta_size);
++        gguf_get_meta_data(dst.get(), m.data());
++        fout.seekp(0, std::ios::beg);
++        fout.write((const char *) m.data(), (std::streamsize) m.size());
++    }
++    printf("wrote %s: %.1f MiB (was %.1f MiB)\n", dst_path.c_str(), total_out / 1048576.0, total_in / 1048576.0);
++    return true;
++}
++
++//
++// the ear and the model together
++//
++
++struct llm_run {
++    std::string text;
++    float       pause        = -1.0f;
++    double      t_prompt_ms  = 0.0;
++    double      t_first_ms   = 0.0; // prompt -> first token
++    double      t_gen_ms     = 0.0;
++    int         n_prompt     = 0;
++    int         n_gen        = 0;
++    double      norm_audio   = 0.0; // mean L2 of the model's layer input after the injected layer, at the sound rows
++    double      norm_text    = 0.0; // the same at the text tokens
++};
++
++static bool llm_answer(common_params & params, const tool_params & tp, common_ear * ear, llama_context * ctx, const llama_model * model,
++        const std::vector<float> & rows, llm_run & run) {
++    const auto &        info  = common_ear_get_info(ear);
++    const llama_vocab * vocab = llama_model_get_vocab(model);
++    const int64_t       n     = (int64_t) (rows.size() / info.n_embd);
++
++    // the prompt of ear.py: the rows sit on newline tokens in the user turn
++    const auto before = common_tokenize(vocab, "<|im_start|>system\n" + tp.system + "<|im_end|>\n<|im_start|>user\n", false, true);
++    const auto nl     = common_tokenize(vocab, "\n", false, true);
++    const auto after  = common_tokenize(vocab, (tp.text.empty() ? "" : "\n" + tp.text) + "<|im_end|>\n<|im_start|>assistant\n" +
++                                               (tp.think ? "<think>\n" : "<think>\n\n</think>\n\n"), false, true);
++    if (nl.size() != 1) {
++        LOG_ERR("a newline is not one token in this vocabulary\n");
++        return false;
++    }
++    std::vector<llama_token> prompt = before;
++    prompt.insert(prompt.end(), (size_t) n, nl[0]);
++    prompt.insert(prompt.end(), after.begin(), after.end());
++    const llama_pos pos_audio = (llama_pos) before.size();
++    const llama_pos pos_end   = pos_audio + (llama_pos) n - 1;
++
++    llama_memory_clear(llama_get_memory(ctx), true);
++    llama_clear_layer_inject(ctx, -1, 0);
++    if (!llama_set_layer_inject(ctx, info.inject_layer, 0, pos_audio, rows.data(), (int32_t) n)) {
++        return false;
++    }
++    const uint32_t lid_pause = info.pause_layer + 1;
++    const uint32_t lid_inj   = info.inject_layer + 1;
++    llama_set_embeddings_layer_inp(ctx, lid_pause, true);
++    llama_set_embeddings_layer_inp(ctx, lid_inj, true);
++
++    const int64_t t0      = ggml_time_us();
++    const int     n_batch = llama_n_batch(ctx);
++    double        na = 0.0, nt = 0.0;
++    for (int off = 0; off < (int) prompt.size(); off += n_batch) {
++        const int nb = std::min(n_batch, (int) prompt.size() - off);
++        llama_batch_ext_ptr batch(llama_batch_ext_init(ctx));
++        for (int i = 0; i < nb; i++) {
++            const int32_t   idx = llama_batch_ext_add_token(batch.get(), 0, prompt[off + i]);
++            const llama_pos p   = off + i;
++            llama_batch_ext_set_pos(batch.get(), idx, &p);
++            llama_batch_ext_set_output_logits(batch.get(), idx, off + i == (int) prompt.size() - 1);
++        }
++        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
++            LOG_ERR("decode failed\n");
++            return false;
++        }
++        const int     n_embd = llama_model_n_embd(model);
++        const float * h_inj  = llama_get_embeddings_layer_inp(ctx, lid_inj);
++        for (int i = 0; i < nb; i++) {
++            const llama_pos p = off + i;
++            const double    v = mean_norm(h_inj + (size_t) i * n_embd, 1, n_embd);
++            if (p >= pos_audio && p <= pos_end) {
++                na += v;
++            } else {
++                nt += v;
++            }
++        }
++        if (pos_end >= off && pos_end < off + nb) {
++            const float * h = llama_get_embeddings_layer_inp(ctx, lid_pause);
++            run.pause = common_ear_pause_score(ear, h + (size_t) (pos_end - off) * n_embd);
++        }
++    }
++    run.norm_audio  = na / n;
++    run.norm_text   = nt / (double) (prompt.size() - n);
++    run.n_prompt    = (int) prompt.size();
++    run.t_prompt_ms = (ggml_time_us() - t0) / 1e3;
++    llama_set_embeddings_layer_inp(ctx, lid_pause, false);
++    llama_set_embeddings_layer_inp(ctx, lid_inj, false);
++
++    common_sampler * smpl = common_sampler_init(model, params.sampling);
++    const int n_predict = params.n_predict > 0 ? params.n_predict : 100;
++    llama_pos n_past    = (llama_pos) prompt.size();
++    for (int i = 0; i < n_predict; i++) {
++        const llama_token tok = common_sampler_sample(smpl, ctx, -1);
++        common_sampler_accept(smpl, tok, true);
++        if (i == 0) {
++            run.t_first_ms = (ggml_time_us() - t0) / 1e3;
++        }
++        if (llama_vocab_is_eog(vocab, tok)) {
++            break;
++        }
++        run.text += common_token_to_piece(vocab, tok, false);
++        run.n_gen++;
++        llama_batch_ext_ptr batch(llama_batch_ext_init(ctx));
++        const int32_t idx = llama_batch_ext_add_token(batch.get(), 0, tok);
++        llama_batch_ext_set_pos(batch.get(), idx, &n_past);
++        llama_batch_ext_set_output_logits(batch.get(), idx, true);
++        n_past++;
++        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
++            LOG_ERR("decode failed\n");
++            common_sampler_free(smpl);
++            return false;
++        }
++    }
++    common_sampler_free(smpl);
++    run.t_gen_ms = (ggml_time_us() - t0) / 1e3 - run.t_first_ms;
++    llama_clear_layer_inject(ctx, -1, 0);
++    return true;
++}
++
++int main(int argc, char ** argv) {
++    tool_params tp;
++
++    // our own options first, the rest goes to the common parser
++    std::vector<char *> rest = { argv[0] };
++    for (int i = 1; i < argc; i++) {
++        const std::string a = argv[i];
++        auto next = [&]() -> std::string {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "%s needs a value\n", a.c_str());
++                exit(1);
++            }
++            return argv[++i];
++        };
++        if (a == "--wav") {
++            for (const auto & w : split(next(), ',')) {
++                tp.wavs.push_back(w);
++            }
++        } else if (a == "--dump") {
++            tp.dump_dir = next();
++        } else if (a == "--live") {
++            tp.live_ms = std::stoi(next());
++        } else if (a == "--repeat") {
++            tp.repeat = std::stoi(next());
++        } else if (a == "--probe") {
++            tp.probe = next();
++        } else if (a == "--system") {
++            tp.system = next();
++        } else if (a == "--text") {
++            tp.text = next();
++        } else if (a == "--think") {
++            tp.think = true;
++        } else if (a == "--requantize") {
++            tp.requantize = next();
++        } else if (a == "--type") {
++            tp.type = next();
++        } else if (a == "--type-enc") {
++            tp.type_enc = next();
++        } else if (a == "-h" || a == "--help") {
++            usage(argv[0]);
++            return 0;
++        } else {
++            rest.push_back(argv[i]);
++        }
++    }
++
++    common_params params;
++    params.n_predict = 100;
++    if (!common_params_parse((int) rest.size(), rest.data(), params, LLAMA_EXAMPLE_EAR)) {
++        return 1;
++    }
++    common_init();
++
++    if (params.ear.path.empty()) {
++        usage(argv[0]);
++        return 1;
++    }
++    if (!tp.requantize.empty()) {
++        return requantize(params.ear.path, tp.requantize, tp.type, tp.type_enc) ? 0 : 1;
++    }
++
++    llama_backend_init();
++
++    // the model first, as a server would
++    common_init_result_ptr llm;
++    const bool with_llm = !params.model.path.empty();
++    if (with_llm) {
++        llm = common_init_from_params(params);
++        if (!llm || !llm->context()) {
++            LOG_ERR("failed to load the model\n");
++            return 1;
++        }
++        if (llama_model_n_embd_layer_inject(llm->model()) == 0) {
++            LOG_ERR("this model takes no rows after a layer (not Qwen4)\n");
++            return 1;
++        }
++    }
++
++    common_ear_params ep;
++    ep.path        = params.ear.path;
++    ep.device      = params.ear.device;
++    ep.experts_cpu = params.ear.experts_cpu;
++    ep.adapter_cpu = params.ear.adapter_cpu;
++    ep.n_ctx       = params.ear.n_ctx;
++    ep.n_threads   = params.cpuparams.n_threads > 0 ? params.cpuparams.n_threads : 8;
++    ep.keep_stages = true;
++    if (ep.device.empty() && !params.devices.empty() && params.devices.front()) {
++        ep.device = ggml_backend_dev_name(params.devices.front());
++    }
++
++    const int64_t t_load = ggml_time_us();
++    common_ear * ear = common_ear_init(ep);
++    if (!ear) {
++        return 1;
++    }
++    const auto & info = common_ear_get_info(ear);
++    printf("ear: loaded in %.2f s, rows of %d, after layer %d, pause detector after layer %d; weights %.1f MiB on the device, %.1f MiB in RAM (thinker layers not counted)\n",
++           (ggml_time_us() - t_load) / 1e6, info.n_embd, info.inject_layer, info.pause_layer, info.n_bytes_dev / 1048576.0, info.n_bytes_host / 1048576.0);
++    if (with_llm && (int) llama_model_n_embd_layer_inject(llm->model()) != info.n_embd) {
++        LOG_ERR("the rows of the ear do not fit this model\n");
++        return 1;
++    }
++
++    if (!tp.probe.empty()) {
++        std::ifstream f(tp.probe, std::ios::binary);
++        std::vector<float> h(info.n_embd);
++        if (!f.read((char *) h.data(), (std::streamsize) (h.size() * sizeof(float)))) {
++            LOG_ERR("cannot read %s\n", tp.probe.c_str());
++            return 1;
++        }
++        const int n_streams = info.n_embd / info.n_embd_pause;
++        std::vector<float> mean(info.n_embd_pause, 0.0f);
++        for (int s = 0; s < n_streams; s++) {
++            for (int i = 0; i < info.n_embd_pause; i++) {
++                mean[i] += h[(size_t) s * info.n_embd_pause + i] / n_streams;
++            }
++        }
++        printf("probe: pause score %.10f\n", common_ear_pause_score(ear, mean.data()));
++    }
++
++    int ret = 0;
++    for (const auto & wav : tp.wavs) {
++        std::vector<float> pcm;
++        if (!read_wav(wav, pcm)) {
++            ret = 1;
++            continue;
++        }
++        const std::string name = stem(wav);
++        const double      secs = pcm.size() / 16000.0;
++
++        std::vector<float> rows;
++        common_ear_stages  stages;
++        double             t_ms = 0.0;
++        for (int r = 0; r < tp.repeat; r++) {
++            const auto          tm0 = common_ear_get_timings(ear);
++            const int64_t       t0  = ggml_time_us();
++            common_ear_stream * s   = common_ear_stream_init(ear, false);
++            if (!common_ear_stream_push(s, pcm.data(), pcm.size()) || !common_ear_stream_end(s)) {
++                LOG_ERR("%s: the ear failed\n", wav.c_str());
++                common_ear_stream_free(s);
++                return 1;
++            }
++            t_ms   = (ggml_time_us() - t0) / 1e3;
++            rows.assign(common_ear_stream_rows(s), common_ear_stream_rows(s) + common_ear_stream_n_rows(s) * info.n_embd);
++            stages = *common_ear_stream_stages(s);
++            common_ear_stream_free(s);
++            const auto tm1 = common_ear_get_timings(ear);
++            printf("%s: %.2f s of sound -> %zu rows in %.1f ms (mel %.1f, encoder %.1f in %d passes, thinker %.1f, adapter %.1f)\n", name.c_str(), secs,
++                   rows.size() / info.n_embd, t_ms, tm1.t_mel_ms - tm0.t_mel_ms, tm1.t_enc_ms - tm0.t_enc_ms, (int) (tm1.n_enc - tm0.n_enc),
++                   tm1.t_thinker_ms - tm0.t_thinker_ms, tm1.t_adapter_ms - tm0.t_adapter_ms);
++        }
++        const int64_t n_rows = (int64_t) (rows.size() / info.n_embd);
++        printf("%s: mean L2 of the rows %.4f, of the thinker states %.4f\n", name.c_str(), mean_norm(rows.data(), n_rows, info.n_embd),
++               mean_norm(stages.states.data(), n_rows, 2048));
++
++        if (!tp.dump_dir.empty()) {
++            const std::string base = tp.dump_dir + "/" + name;
++            write_f32(base + ".mel.bin", stages.mel);
++            write_f32(base + ".encoder_rows.bin", stages.enc_rows);
++            write_f32(base + ".ear_states.bin", stages.states);
++            write_f32(base + ".adapter_rows.bin", rows);
++            std::ofstream j(base + ".json");
++            j << "{\"n_frames\": " << stages.n_frames << ", \"n_rows\": " << n_rows << ", \"n_embd\": " << info.n_embd << "}\n";
++        }
++
++        if (tp.live_ms > 0) {
++            // the same clip as a live sound
++            common_ear_stream * s     = common_ear_stream_init(ear, true);
++            const size_t        piece = (size_t) tp.live_ms * 16;
++            double              t_max = 0.0, t_sum = 0.0;
++            int                 n_push = 0;
++            std::vector<float>  mid;
++            int64_t             mid_fixed = 0;
++            double              t_read    = 0.0;
++            for (size_t at = 0; at < pcm.size(); at += piece) {
++                const size_t  n  = std::min(piece, pcm.size() - at);
++                const int64_t t0 = ggml_time_us();
++                if (!common_ear_stream_push(s, pcm.data() + at, n)) {
++                    return 1;
++                }
++                const double t = (ggml_time_us() - t0) / 1e3;
++                t_max = std::max(t_max, t);
++                t_sum += t;
++                n_push++;
++                if (at <= pcm.size() / 2 && at + piece > pcm.size() / 2) {
++                    const int64_t t1 = ggml_time_us();
++                    if (!common_ear_stream_read(s, mid, &mid_fixed)) {
++                        return 1;
++                    }
++                    t_read = (ggml_time_us() - t1) / 1e3;
++                }
++            }
++            const common_ear_timings te0 = common_ear_get_timings(ear);
++            const int64_t t0 = ggml_time_us();
++            if (!common_ear_stream_end(s)) {
++                return 1;
++            }
++            const double  t_end = (ggml_time_us() - t0) / 1e3;
++            const common_ear_timings te1 = common_ear_get_timings(ear);
++            fprintf(stderr, "%s: the end of the live sound: encoder %.1f ms, thinker %.1f ms, adapter %.1f ms\n", name.c_str(),
++                    te1.t_enc_ms - te0.t_enc_ms, te1.t_thinker_ms - te0.t_thinker_ms, te1.t_adapter_ms - te0.t_adapter_ms);
++            const int64_t n_l   = common_ear_stream_n_rows(s);
++            const float * r_l   = common_ear_stream_rows(s);
++            double        d_max = 0.0, dot = 0.0, na = 0.0, nb = 0.0;
++            if (n_l == n_rows) {
++                for (size_t i = 0; i < rows.size(); i++) {
++                    d_max = std::max(d_max, (double) std::fabs(rows[i] - r_l[i]));
++                    dot  += (double) rows[i] * r_l[i];
++                    na   += (double) rows[i] * rows[i];
++                    nb   += (double) r_l[i] * r_l[i];
++                }
++            }
++            printf("%s: live in pieces of %d ms: %lld rows (%s), cosine to the whole clip %.6f, max abs diff %.4f; push mean %.1f ms, max %.1f ms, end %.1f ms\n",
++                   name.c_str(), tp.live_ms, (long long) n_l, n_l == n_rows ? "same count" : "DIFFERENT COUNT", dot / std::sqrt(na * nb + 1e-30), d_max,
++                   t_sum / std::max(1, n_push), t_max, t_end);
++            printf("%s: read at half of the sound: %zu rows, %lld of them fixed, in %.1f ms\n", name.c_str(), mid.size() / info.n_embd, (long long) mid_fixed, t_read);
++            common_ear_stream_free(s);
++        }
++
++        if (with_llm) {
++            llm_run run;
++            if (!llm_answer(params, tp, ear, llm->context(), llm->model(), rows, run)) {
++                return 1;
++            }
++            printf("%s: answer: %s\n", name.c_str(), run.text.c_str());
++            printf("%s: pause score %.4f; prompt %d tokens in %.1f ms, first token after %.1f ms, %d tokens in %.1f ms (%.1f tok/s)\n", name.c_str(), run.pause,
++                   run.n_prompt, run.t_prompt_ms, run.t_first_ms, run.n_gen, run.t_gen_ms, run.n_gen > 1 ? (run.n_gen - 1) / (run.t_gen_ms / 1e3) : 0.0);
++            printf("%s: mean L2 of the model's state after layer %d (mean of the streams): %.3f at the sound rows, %.3f at the text tokens\n", name.c_str(),
++                   info.inject_layer, run.norm_audio, run.norm_text);
++        }
++    }
++
++    common_ear_free(ear);
++    llm.reset();
++    llama_backend_free();
++    return ret;
++}
+-- 
+2.56.1
+

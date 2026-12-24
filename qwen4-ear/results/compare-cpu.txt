@@ -1,0 +1,75 @@
+== clip1_question
+  mel
+    BF16 reference           vs FP32  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs FP32  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs BF16  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+  encoder_rows
+    BF16 reference           vs FP32  cos 0.999893  worst row 0.999712  max|d| 0.00237  mean|d| 0.000169  (1.38% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999746  worst row 0.999637  max|d| 0.00471  mean|d| 0.000264  (2.16% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999668  worst row 0.999561  max|d| 0.00413  mean|d| 0.000302  (2.48% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.999746  worst row 0.999637  max|d| 0.00471  mean|d| 0.000264  (2.16% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.999668  worst row 0.999561  max|d| 0.00413  mean|d| 0.000302  (2.48% of mean|ref|)
+  ear_states
+    BF16 reference           vs FP32  cos 0.998842  worst row 0.992635  max|d| 0.10344  mean|d| 0.002377  (5.60% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999343  worst row 0.993695  max|d| 0.03230  mean|d| 0.001702  (4.01% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.998735  worst row 0.993110  max|d| 0.12085  mean|d| 0.002702  (6.39% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.993515  worst row 0.981860  max|d| 0.07891  mean|d| 0.006996  (16.49% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.993613  worst row 0.980629  max|d| 0.06575  mean|d| 0.006934  (16.39% of mean|ref|)
+  adapter_rows
+    BF16 reference           vs FP32  cos 0.999840  worst row 0.997818  max|d| 0.11472  mean|d| 0.009092  (1.90% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999892  worst row 0.997799  max|d| 0.11288  mean|d| 0.007146  (1.49% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999788  worst row 0.996699  max|d| 0.17506  mean|d| 0.010902  (2.28% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.998670  worst row 0.993472  max|d| 0.61623  mean|d| 0.030112  (6.30% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.998769  worst row 0.994533  max|d| 0.55179  mean|d| 0.029123  (6.10% of mean|ref|)
+== clip2_command
+  mel
+    BF16 reference           vs FP32  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs FP32  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs BF16  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+  encoder_rows
+    BF16 reference           vs FP32  cos 0.999905  worst row 0.999753  max|d| 0.00298  mean|d| 0.000203  (1.46% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999779  worst row 0.999668  max|d| 0.00448  mean|d| 0.000303  (2.17% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999652  worst row 0.999192  max|d| 0.00597  mean|d| 0.000379  (2.72% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.999779  worst row 0.999668  max|d| 0.00448  mean|d| 0.000303  (2.17% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.999652  worst row 0.999192  max|d| 0.00597  mean|d| 0.000379  (2.72% of mean|ref|)
+  ear_states
+    BF16 reference           vs FP32  cos 0.996549  worst row 0.973618  max|d| 0.08794  mean|d| 0.004111  (10.28% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999217  worst row 0.993595  max|d| 0.07489  mean|d| 0.001839  (4.60% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.996272  worst row 0.972919  max|d| 0.09010  mean|d| 0.004386  (11.00% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.989855  worst row 0.962843  max|d| 0.10183  mean|d| 0.008205  (20.52% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.989691  worst row 0.966517  max|d| 0.10482  mean|d| 0.008244  (20.67% of mean|ref|)
+  adapter_rows
+    BF16 reference           vs FP32  cos 0.999615  worst row 0.990253  max|d| 0.20512  mean|d| 0.016045  (3.03% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999835  worst row 0.996630  max|d| 0.17100  mean|d| 0.009125  (1.72% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999570  worst row 0.989870  max|d| 0.19705  mean|d| 0.017396  (3.30% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.998326  worst row 0.985864  max|d| 0.61623  mean|d| 0.036346  (6.86% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.998292  worst row 0.985815  max|d| 0.55179  mean|d| 0.036141  (6.86% of mean|ref|)
+== clip3_incomplete
+  mel
+    BF16 reference           vs FP32  cos 1.000000  max|d| 0.00000  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs FP32  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q8_0                     vs BF16  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 1.000000  max|d| 0.00002  mean|d| 0.000000  (0.00% of mean|ref|)
+  encoder_rows
+    BF16 reference           vs FP32  cos 0.999887  worst row 0.999574  max|d| 0.00261  mean|d| 0.000163  (1.43% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999761  worst row 0.999637  max|d| 0.00243  mean|d| 0.000246  (2.15% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999665  worst row 0.999370  max|d| 0.00354  mean|d| 0.000290  (2.53% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.999761  worst row 0.999637  max|d| 0.00243  mean|d| 0.000246  (2.15% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.999665  worst row 0.999370  max|d| 0.00354  mean|d| 0.000290  (2.53% of mean|ref|)
+  ear_states
+    BF16 reference           vs FP32  cos 0.998791  worst row 0.994039  max|d| 0.04339  mean|d| 0.002535  (6.21% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999334  worst row 0.996933  max|d| 0.04449  mean|d| 0.001841  (4.51% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.998429  worst row 0.993049  max|d| 0.05754  mean|d| 0.003069  (7.52% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.992580  worst row 0.970495  max|d| 0.23953  mean|d| 0.007011  (17.16% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.992726  worst row 0.971404  max|d| 0.22864  mean|d| 0.006984  (17.12% of mean|ref|)
+  adapter_rows
+    BF16 reference           vs FP32  cos 0.999755  worst row 0.996710  max|d| 0.13223  mean|d| 0.011009  (2.38% of mean|ref|)
+    Q8_0                     vs FP32  cos 0.999878  worst row 0.998876  max|d| 0.08995  mean|d| 0.007906  (1.71% of mean|ref|)
+    Q8_0                     vs BF16  cos 0.999709  worst row 0.996318  max|d| 0.13500  mean|d| 0.012747  (2.77% of mean|ref|)
+    Q4_K-encQ8               vs FP32  cos 0.998206  worst row 0.988289  max|d| 0.61623  mean|d| 0.032078  (6.95% of mean|ref|)
+    Q4_K-encQ8               vs BF16  cos 0.998353  worst row 0.988713  max|d| 0.55179  mean|d| 0.030663  (6.66% of mean|ref|)

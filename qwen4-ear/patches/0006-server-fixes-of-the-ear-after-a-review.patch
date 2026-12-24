@@ -1,0 +1,372 @@
+From a6a76c245844a8e0a97a25032bdd7737c76253d1 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:00:25 -0600
+Subject: [PATCH 6/6] server : fixes of the ear after a review
+
+- A prompt that a slot keeps holds the rows of its sounds as keys (ids without numbers), in memory as in a saved
+  slot and in the prompt caches. The rows that the model is given always come from the request. So a restored
+  slot is as complete as a live one, and the prompt cache in RAM no longer holds 32 KB per row.
+- An audio_url or input_audio with a http(s) address gets a 400, unless the server runs with --ear-remote-audio.
+  Sounds in the request (base64, data:) and file:// under --media-path are as before.
+- DELETE /v1/audio/streams/:id forgets a stream.
+- A PCM16 body with an odd count of bytes gets a 400, it was cut by one byte before.
+---
+ common/arg.cpp                  |  8 ++++++++
+ common/common.h                 |  1 +
+ tools/ear/README.md             | 18 ++++++++++++++----
+ tools/server/server-common.cpp  | 19 ++++++++++++++++++-
+ tools/server/server-common.h    | 13 +++++++++++--
+ tools/server/server-context.cpp | 31 +++++++++++++++++++++++--------
+ tools/server/server-context.h   |  1 +
+ tools/server/server-ear.cpp     | 20 +++++++++++++++++++-
+ tools/server/server-ear.h       |  6 +++++-
+ tools/server/server.cpp         |  2 ++
+ 10 files changed, 102 insertions(+), 17 deletions(-)
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 46bc8fdef..aa32867e0 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -2714,6 +2714,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.ear.pause = false;
+         }
+     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_NO_EAR_PAUSE"));
++    add_opt(common_arg(
++        {"--ear-remote-audio"},
++        "let an audio_url of a chat message name a http(s) address, which the server then downloads (up to 10 MB; private addresses "
++        "need --media-allow-private-urls). Without this flag a sound comes as base64 in the request or as a file:// URL under --media-path",
++        [](common_params & params) {
++            params.ear.remote_audio = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_EAR_REMOTE_AUDIO"));
+     add_opt(common_arg(
+         {"-mm", "--mmproj"}, "FILE",
+         "path to a multimodal projector file. see tools/mtmd/README.md\n"
+diff --git a/common/common.h b/common/common.h
+index da077f34a..4373574d5 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -654,6 +654,7 @@ struct common_params {
+         int32_t     n_ctx       = 4096;  // rows that the thinker layers keep, shared by the live sounds
+         int32_t     n_streams   = 16;    // live sounds kept at once
+         bool        pause       = true;  // read the pause detector layer of the model
++        bool        remote_audio = false; // the server may fetch the sound of an audio_url from a http(s) address
+     } ear;
+ 
+     // multimodal models (see tools/mtmd)
+diff --git a/tools/ear/README.md b/tools/ear/README.md
+index b606c013e..af75c2688 100644
+--- a/tools/ear/README.md
++++ b/tools/ear/README.md
+@@ -43,6 +43,7 @@ state), `--system TEXT`, `--text TEXT` (text after the sound), `--think`.
+ | `--ear-ctx N` | rows that the thinker layers keep, shared by the live sounds (default 4096, 5 minutes) |
+ | `--ear-streams N` | live sounds that the server keeps (default 16) |
+ | `--no-ear-pause` | do not read the pause detector |
++| `--ear-remote-audio` | server: an `audio_url` may name a http(s) address, which the server downloads |
+ 
+ ## The server
+ 
+@@ -54,8 +55,10 @@ A sound in a message of `/v1/chat/completions` (wav, mp3 or flac, any sample rat
+ {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}]}
+ ```
+ 
+-`{"type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,..."}}` works the same way. Text parts may follow the
+-sound. A second of sound takes about 13 tokens of the prompt.
++`{"type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,..."}}` works the same way, and so does a `file://`
++URL under `--media-path`. The server downloads a sound from a http(s) address only with `--ear-remote-audio` (up to
++10 MB, private addresses need `--media-allow-private-urls`), otherwise such a request gets a 400. Text parts may follow
++the sound. A second of sound takes about 13 tokens of the prompt.
+ 
+ Live speech (16 kHz, one channel, 16-bit little-endian samples, in pieces of any size):
+ 
+@@ -64,6 +67,7 @@ Live speech (16 kHz, one channel, 16-bit little-endian samples, in pieces of any
+ | `POST /v1/audio/streams` | begins a stream, the reply has its `id` |
+ | `POST /v1/audio/streams/ID` | the body holds samples that are added |
+ | `POST /v1/audio/streams/ID/end` | ends the stream (the body may hold the last samples) |
++| `DELETE /v1/audio/streams/ID` | forgets the stream, open or ended |
+ | `GET /v1/audio/status` | says if the ear is loaded and how many streams there are |
+ | `POST /v1/audio/unload`, `POST /v1/audio/load` | free or load the ear (a new sound loads it by itself) |
+ 
+@@ -72,8 +76,14 @@ Each stream reply looks like this:
+ 
+ A message names a stream with `{"type": "audio_stream", "audio_stream": {"id": "aud_..."}}`. Before the end of the
+ stream the part stands for all that was said so far, and a later request evaluates only the rows that are new. After
+-the end the part stays valid in later turns. The server keeps 16 streams, drops a stream that was not used for 10
+-minutes, and a stream may be 5 minutes long.
++the end the part stays valid in later turns, until the stream is deleted. The server keeps 16 streams, drops a stream
++that was not used for 10 minutes, and a stream may be 5 minutes long. A body with an odd count of bytes gets a 400.
++
++Saved slots (`--slot-save-path`), the prompt cache in RAM and the one on the disk (`--cache-disk`) work with sounds.
++They hold the state of the model and, for each row of a sound, a key. The rows themselves always come with the
++request: a request that brings the same sound again uses the saved state, and where a part of the prompt must be
++evaluated again, the rows of the request are used. A request that names a stream the server has forgotten gets a 400
++("no such stream"), so a client that keeps a talk for longer sends its old sounds as `input_audio`.
+ 
+ `"audio_pause": true` in a chat request adds `audio_pause` to the reply: near 1 the speaker has finished, near 0 the
+ speaker goes on. The last user message must end with a sound. In a streamed reply the score comes in a chunk of its
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+index a2ac52894..358741563 100644
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -662,6 +662,14 @@ bool server_inject_is_stream_ref(const std::vector<uint8_t> & file, std::string
+     return true;
+ }
+ 
++void server_inject_rows::make_keys() {
++    auto k = std::make_shared<server_inject_rows>();
++    k->n       = n;
++    k->ids     = ids;
++    k->seconds = seconds;
++    keys = std::move(k);
++}
++
+ void server_tokens::push_back_inject(llama_token placeholder, const server_inject_rows_ptr & rows) {
+     GGML_ASSERT(rows && rows->n > 0 && (int64_t) rows->ids.size() == rows->n);
+     server_inject_span span;
+@@ -701,6 +709,10 @@ void server_tokens::sync_inject(const server_tokens & src) {
+         server_inject_span cut = span;
+         cut.n     = std::min(span.n, tokens.size() - start);
+         cut.pause = -1.0f;
++        // the model has these rows now, their keys are enough here
++        if (span.rows->keys) {
++            cut.rows = span.rows->keys;
++        }
+         // what was read at the end of the same rows stays
+         const auto it = map_idx_to_inject.find(start);
+         if (it != map_idx_to_inject.end() && it->second.n == cut.n && cut.n == (size_t) span.rows->n &&
+@@ -806,7 +818,7 @@ std::vector<char> server_tokens::serialize() const {
+         writer.write_media_chunk(item.second.get());
+     }
+ 
+-    // the spans of injected rows, without the rows: they are in the saved state of the model
++    // the spans of injected rows as keys (see server_inject_rows): the saved state of the model has their effect
+     if (!map_idx_to_inject.empty()) {
+         writer.write(SERVER_TOKENS_STATE_INJECT);
+         writer.write(server_tokens_state_u32(map_idx_to_inject.size()));
+@@ -1681,6 +1693,11 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
+             } else {
+                 const json audio = json_value(p, type, json::object());
+                 const std::string url = json_value(audio, "data", json_value(audio, "url", std::string()));
++                // a sound comes with the request (base64) or from --media-path. The server fetches one from another
++                // host only where that was asked for
++                if (string_starts_with(url, "http") && !opt.allow_ear_remote) {
++                    throw std::invalid_argument("this server does not fetch sounds from http(s) addresses: send the sound as input_audio (base64), or start the server with --ear-remote-audio");
++                }
+                 handle_media(out_files, url, opt.media_path, opt.media_allow_private_urls);
+             }
+             // as in training, a text behind a sound starts on a new line
+diff --git a/tools/server/server-common.h b/tools/server/server-common.h
+index d4ec318ff..53f5c240d 100644
+--- a/tools/server/server-common.h
++++ b/tools/server/server-common.h
+@@ -169,12 +169,20 @@ std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_i
+  */
+ // rows that take the place of the output of a model layer at placeholder tokens: a sound heard by the ear of Qwen4
+ // (see common/ear.h and llama_set_layer_inject). The placeholders are ordinary tokens, so prompts are also compared by the
+-// ids of their rows
++// ids of their rows.
++//
++// The prompt of a request holds the rows with their numbers: the model is given them from there, always. The prompt
++// that a slot keeps of what the model has evaluated holds the same rows as keys (ids without numbers), because the state
++// of the model has their effect already. A slot that is saved, cached or restored is therefore complete with the keys.
+ struct server_inject_rows {
+     int64_t               n = 0;
+-    std::vector<float>    data;          // [n, n_embd], empty if the rows were restored from a file
++    std::vector<float>    data;          // [n, n_embd], empty in keys
+     std::vector<uint64_t> ids;           // one per row, never 0: equal rows have equal ids
+     double                seconds = 0.0; // length of the sound
++    std::shared_ptr<const server_inject_rows> keys; // the same rows without data, null in keys themselves
++
++    // makes the keys, call it once when the rows are complete
++    void make_keys();
+ };
+ using server_inject_rows_ptr = std::shared_ptr<const server_inject_rows>;
+ 
+@@ -445,6 +453,7 @@ struct server_chat_params {
+     std::string json_schema;
+     bool prompt_hints = true;
+     bool allow_ear = false; // sounds go to the ear of the model (--ear), not to an mmproj
++    bool allow_ear_remote = false; // an audio_url may name a http(s) address (--ear-remote-audio)
+ };
+ 
+ // used by /completions endpoint
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index b43f11718..a9eb0324f 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1335,7 +1335,8 @@ private:
+             }
+         }
+         ear_sync_tap();
+-        chat_params.allow_ear = true;
++        chat_params.allow_ear        = true;
++        chat_params.allow_ear_remote = params_base.ear.remote_audio;
+         return true;
+     }
+ 
+@@ -3805,6 +3806,9 @@ private:
+                         case SERVER_EAR_OP_STATUS:
+                             res->data = ear->status();
+                             break;
++                        case SERVER_EAR_OP_DELETE:
++                            ok = ear->stream_delete(task.ear.id, res->data, err);
++                            break;
+                         default:
+                             ok  = false;
+                             err = { "unknown action", ERROR_TYPE_SERVER };
+@@ -4847,6 +4851,7 @@ private:
+                                 if (start + span.n <= (size_t) n_past) {
+                                     continue; // the model has them
+                                 }
++                                // the prompt of a request always has the numbers of its rows (see server_inject_rows)
+                                 ok = ok && !span.rows->data.empty() &&
+                                     llama_set_layer_inject(ctx_tgt, ear->inject_layer, slot.id, (llama_pos) start, span.rows->data.data(), (int32_t) span.n);
+                             }
+@@ -7389,16 +7394,26 @@ void server_routes::init_routes() {
+     };
+ 
+     // the body holds samples: 16 kHz, one channel, 16-bit little-endian
+-    this->post_audio_stream_push = [ear_call](const server_http_req & req) {
++    const auto ear_push = [this, ear_call](const server_http_req & req, bool end) {
+         std::vector<float> pcm;
+-        server_ear_decode_pcm16(req.body, pcm);
+-        return ear_call(req, SERVER_EAR_OP_PUSH, req.get_param("id"), std::move(pcm), false);
++        if (!server_ear_decode_pcm16(req.body, pcm)) {
++            auto res = create_response();
++            res->error(format_error_response("the body must hold whole 16-bit samples, its length is odd", ERROR_TYPE_INVALID_REQUEST));
++            return res;
++        }
++        return ear_call(req, SERVER_EAR_OP_PUSH, req.get_param("id"), std::move(pcm), end);
+     };
+ 
+-    this->post_audio_stream_end = [ear_call](const server_http_req & req) {
+-        std::vector<float> pcm;
+-        server_ear_decode_pcm16(req.body, pcm);
+-        return ear_call(req, SERVER_EAR_OP_PUSH, req.get_param("id"), std::move(pcm), true);
++    this->post_audio_stream_push = [ear_push](const server_http_req & req) {
++        return ear_push(req, false);
++    };
++
++    this->post_audio_stream_end = [ear_push](const server_http_req & req) {
++        return ear_push(req, true);
++    };
++
++    this->del_audio_stream = [ear_call](const server_http_req & req) {
++        return ear_call(req, SERVER_EAR_OP_DELETE, req.get_param("id"), {}, false);
+     };
+ 
+     this->post_audio_load = [ear_call](const server_http_req & req) {
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+index 752342c5e..63b5a04c8 100644
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -145,6 +145,7 @@ struct server_routes {
+     server_http_context::handler_t post_audio_streams;     // the ear: begin a live stream
+     server_http_context::handler_t post_audio_stream_push; // add samples to it
+     server_http_context::handler_t post_audio_stream_end;  // end it
++    server_http_context::handler_t del_audio_stream;       // forget it
+     server_http_context::handler_t post_audio_load;
+     server_http_context::handler_t post_audio_unload;
+     server_http_context::handler_t get_audio_status;
+diff --git a/tools/server/server-ear.cpp b/tools/server/server-ear.cpp
+index 71052c4f6..1690a23cc 100644
+--- a/tools/server/server-ear.cpp
++++ b/tools/server/server-ear.cpp
+@@ -37,13 +37,17 @@ bool server_ear_decode_file(const std::vector<uint8_t> & file, std::vector<float
+     return true;
+ }
+ 
+-void server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm) {
++bool server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm) {
++    if (body.size() % 2 != 0) {
++        return false; // half a sample
++    }
+     const size_t n = body.size() / 2;
+     pcm.resize(n);
+     for (size_t i = 0; i < n; i++) {
+         const int16_t v = (int16_t) ((uint16_t) (uint8_t) body[2 * i] | (uint16_t) (uint8_t) body[2 * i + 1] << 8);
+         pcm[i] = v / 32768.0f;
+     }
++    return true;
+ }
+ 
+ server_ear::server_ear(const common_params & p) {
+@@ -133,6 +137,7 @@ server_inject_rows_ptr server_ear::make_rows(std::vector<float> && data, size_t
+         }
+     }
+     rows->data = std::move(data);
++    rows->make_keys();
+     return rows;
+ }
+ 
+@@ -286,6 +291,19 @@ bool server_ear::stream_push(const std::string & id, const std::vector<float> &
+     return true;
+ }
+ 
++bool server_ear::stream_delete(const std::string & id, json & out, server_ear_error & err) {
++    drop_idle();
++    auto it = streams.find(id);
++    if (it == streams.end()) {
++        err = { "no such stream: " + id, ERROR_TYPE_INVALID_REQUEST };
++        return false;
++    }
++    common_ear_stream_free(it->second.s);
++    streams.erase(it);
++    out = { { "id", id }, { "object", "audio.stream" }, { "deleted", true } };
++    return true;
++}
++
+ server_inject_rows_ptr server_ear::stream_read(const std::string & id, server_ear_error & err) {
+     drop_idle();
+     auto it = streams.find(id);
+diff --git a/tools/server/server-ear.h b/tools/server/server-ear.h
+index a83a54c05..d0dddf6a3 100644
+--- a/tools/server/server-ear.h
++++ b/tools/server/server-ear.h
+@@ -21,6 +21,7 @@ enum server_ear_op {
+     SERVER_EAR_OP_LOAD,
+     SERVER_EAR_OP_UNLOAD,
+     SERVER_EAR_OP_STATUS,
++    SERVER_EAR_OP_DELETE, // forget a stream
+ };
+ 
+ struct server_ear_error {
+@@ -53,6 +54,8 @@ struct server_ear {
+     bool stream_open(json & out, server_ear_error & err);
+     bool stream_push(const std::string & id, const std::vector<float> & pcm, bool end, json & out, server_ear_error & err);
+     server_inject_rows_ptr stream_read(const std::string & id, server_ear_error & err);
++    // forgets a stream, open or ended. Prompts that the model has evaluated keep what they heard of it
++    bool stream_delete(const std::string & id, json & out, server_ear_error & err);
+ 
+     // hidden: mean of the streams of the model at the last row of a sound, after the layer of the pause detector
+     // < 0 while the ear is not loaded
+@@ -103,4 +106,5 @@ private:
+ bool server_ear_decode_file(const std::vector<uint8_t> & file, std::vector<float> & pcm);
+ 
+ // the body of a stream route: 16-bit little-endian samples
+-void server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm);
++// false if the body ends in the middle of a sample
++bool server_ear_decode_pcm16(const std::string & body, std::vector<float> & pcm);
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index 70c0427aa..588571d16 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -221,6 +221,7 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
+     ctx_http.post("/v1/audio/streams",         ex_wrapper(routes.post_audio_streams));     // the ear (--ear): live speech
+     ctx_http.post("/v1/audio/streams/:id",     ex_wrapper(routes.post_audio_stream_push));
+     ctx_http.post("/v1/audio/streams/:id/end", ex_wrapper(routes.post_audio_stream_end));
++    ctx_http.del ("/v1/audio/streams/:id",     ex_wrapper(routes.del_audio_stream));
+     ctx_http.post("/v1/audio/load",            ex_wrapper(routes.post_audio_load));
+     ctx_http.post("/v1/audio/unload",          ex_wrapper(routes.post_audio_unload));
+     ctx_http.get ("/v1/audio/status",          ex_wrapper(routes.get_audio_status));
+@@ -649,6 +650,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
+     routes.post_audio_streams          = no_ear;
+     routes.post_audio_stream_push      = no_ear;
+     routes.post_audio_stream_end       = no_ear;
++    routes.del_audio_stream            = no_ear;
+     routes.post_audio_load             = no_ear;
+     routes.post_audio_unload           = no_ear;
+     routes.get_audio_status            = no_ear;
+-- 
+2.56.1
+

@@ -1,0 +1,1591 @@
+From 3a59691b1e672421e692be6d08d1455c811105fb Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:07:43 -0600
+Subject: [PATCH 2/6] common : the Qwen4 streaming ear
+
+common/ear reads a qwen4-ear-v2 GGUF and turns 16 kHz speech into rows for layer 3 of Qwen4-35B-A3B: Whisper mel
+(128 bins), the Qwen3-Omni audio encoder, thinker layers 0 to 4 with a KV cache, and the adapter. A sound can come
+in pieces: every 320 ms a step runs, and rows that no later step changes are fixed. The pause detector scores a
+state of layer 14.
+
+The encoder and the adapter are ggml graphs, the thinker layers run as a qwen3moe model that is built from the
+tensors of the ear file. --ear-experts-cpu keeps the experts of the thinker layers in RAM.
+
+Flags: --ear, --ear-device, --ear-experts-cpu, --ear-adapter-cpu, --ear-ctx, --ear-streams, --no-ear-pause.
+---
+ common/CMakeLists.txt |    2 +
+ common/arg.cpp        |   58 +-
+ common/common.h       |   12 +
+ common/ear.cpp        | 1321 +++++++++++++++++++++++++++++++++++++++++
+ common/ear.h          |  105 ++++
+ 5 files changed, 1497 insertions(+), 1 deletion(-)
+ create mode 100644 common/ear.cpp
+ create mode 100644 common/ear.h
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 592758d21..4ff6ba443 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -78,6 +78,8 @@ add_library(${TARGET}
+     debug.h
+     download.cpp
+     download.h
++    ear.cpp
++    ear.h
+     fit.cpp
+     fit.h
+     file-lock.cpp
+diff --git a/common/arg.cpp b/common/arg.cpp
+index d2be50b65..46bc8fdef 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -41,6 +41,11 @@ static std::initializer_list<enum llama_example> mmproj_examples = {
+     LLAMA_EXAMPLE_TTS,
+ };
+ 
++static std::initializer_list<enum llama_example> ear_examples = {
++    LLAMA_EXAMPLE_SERVER,
++    LLAMA_EXAMPLE_EAR,
++};
++
+ static std::string read_file(const std::string & fname) {
+     std::ifstream file(fname);
+     if (!file) {
+@@ -972,7 +977,9 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
+         // download calls common_params_handle_models() itself and prints the paths
+         ctx_arg.ex == LLAMA_EXAMPLE_DOWNLOAD ||
+         // export_graph_ops loads only metadata
+-        ctx_arg.ex == LLAMA_EXAMPLE_EXPORT_GRAPH_OPS;
++        ctx_arg.ex == LLAMA_EXAMPLE_EXPORT_GRAPH_OPS ||
++        // the ear runs with or without a model, from local files only
++        ctx_arg.ex == LLAMA_EXAMPLE_EAR;
+ 
+     if (!skip_model_download) {
+         // handle model and download
+@@ -2658,6 +2665,55 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.cont_batching = value;
+         }
+     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CONT_BATCHING"));
++    add_opt(common_arg(
++        {"--ear"}, "FILE",
++        "path to a streaming ear for Qwen4-35B-A3B (speech input: its rows go into the model after decoder layer 3)",
++        [](common_params & params, const std::string & value) {
++            params.ear.path = value;
++        }
++    ).set_examples(ear_examples).set_env("LLAMA_ARG_EAR"));
++    add_opt(common_arg(
++        {"--ear-device"}, "DEVICE",
++        "device to use for the ear (none = CPU only, default: the first device of the model)",
++        [](common_params & params, const std::string & value) {
++            params.ear.device = value;
++        }
++    ).set_examples(ear_examples).set_env("LLAMA_ARG_EAR_DEVICE"));
++    add_opt(common_arg(
++        {"--ear-experts-cpu"},
++        "keep the experts of the ear's five thinker layers in RAM, the rest of the ear on its device (saves about 1.7 GB of VRAM with a 4-bit ear)",
++        [](common_params & params) {
++            params.ear.experts_cpu = true;
++        }
++    ).set_examples(ear_examples).set_env("LLAMA_ARG_EAR_EXPERTS_CPU"));
++    add_opt(common_arg(
++        {"--ear-adapter-cpu"},
++        "keep the ear's adapter in RAM",
++        [](common_params & params) {
++            params.ear.adapter_cpu = true;
++        }
++    ).set_examples(ear_examples).set_env("LLAMA_ARG_EAR_ADAPTER_CPU"));
++    add_opt(common_arg(
++        {"--ear-ctx"}, "N",
++        string_format("rows that the ear's thinker layers keep, shared by the live sounds; a second of sound is about 13 rows (default: %d)", params.ear.n_ctx),
++        [](common_params & params, int value) {
++            params.ear.n_ctx = value;
++        }
++    ).set_examples(ear_examples).set_env("LLAMA_ARG_EAR_CTX"));
++    add_opt(common_arg(
++        {"--ear-streams"}, "N",
++        string_format("live sounds that the server keeps at once (default: %d)", params.ear.n_streams),
++        [](common_params & params, int value) {
++            params.ear.n_streams = value;
++        }
++    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_EAR_STREAMS"));
++    add_opt(common_arg(
++        {"--no-ear-pause"},
++        "do not read the pause detector of the ear: requests with audio_pause get no score, and the model is not asked for the layer output that the detector reads",
++        [](common_params & params) {
++            params.ear.pause = false;
++        }
++    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_NO_EAR_PAUSE"));
+     add_opt(common_arg(
+         {"-mm", "--mmproj"}, "FILE",
+         "path to a multimodal projector file. see tools/mtmd/README.md\n"
+diff --git a/common/common.h b/common/common.h
+index ab2613fb9..da077f34a 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -118,6 +118,7 @@ enum llama_example {
+     LLAMA_EXAMPLE_EXPORT_GRAPH_OPS,
+     LLAMA_EXAMPLE_DOWNLOAD,
+     LLAMA_EXAMPLE_TOKENIZE,
++    LLAMA_EXAMPLE_EAR,
+ 
+     LLAMA_EXAMPLE_COUNT,
+ };
+@@ -644,6 +645,17 @@ struct common_params {
+ 
+     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
+ 
++    // streaming speech input for Qwen4-35B-A3B (see common/ear.h)
++    struct {
++        std::string path;                // the ear GGUF
++        std::string device;              // empty: the first device of the model, "none": CPU only
++        bool        experts_cpu = false; // keep the experts of the ear's thinker layers in RAM
++        bool        adapter_cpu = false; // keep the adapter in RAM
++        int32_t     n_ctx       = 4096;  // rows that the thinker layers keep, shared by the live sounds
++        int32_t     n_streams   = 16;    // live sounds kept at once
++        bool        pause       = true;  // read the pause detector layer of the model
++    } ear;
++
+     // multimodal models (see tools/mtmd)
+     struct common_params_model mmproj;
+     bool mmproj_use_gpu = true;                 // use GPU for multimodal model
+diff --git a/common/ear.cpp b/common/ear.cpp
+new file mode 100644
+index 000000000..46b265008
+--- /dev/null
++++ b/common/ear.cpp
+@@ -0,0 +1,1321 @@
++#include "ear.h"
++
++#include "log.h"
++
++#include "ggml.h"
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++#include "ggml-cpp.h"
++#include "ggml-cpu.h"
++#include "gguf.h"
++#include "llama-cpp.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <stdexcept>
++
++// Reference: ear.py of babybirdprd/Qwen4-35B-A3B-Streaming-Ear, and Qwen3OmniMoeAudioEncoder of transformers.
++
++namespace {
++
++constexpr int    EAR_MAX_NODES = 4096;
++constexpr double EAR_PI        = 3.14159265358979323846;
++
++struct ear_enc_layer {
++    ggml_tensor * q_w = nullptr, * q_b = nullptr;
++    ggml_tensor * k_w = nullptr, * k_b = nullptr;
++    ggml_tensor * v_w = nullptr, * v_b = nullptr;
++    ggml_tensor * o_w = nullptr, * o_b = nullptr;
++    ggml_tensor * ln1_w = nullptr, * ln1_b = nullptr;
++    ggml_tensor * ln2_w = nullptr, * ln2_b = nullptr;
++    ggml_tensor * up_w = nullptr, * up_b = nullptr;
++    ggml_tensor * down_w = nullptr, * down_b = nullptr;
++};
++
++struct ear_hparams {
++    // audio encoder
++    int32_t n_mel        = 128;
++    int32_t n_fft        = 400;
++    int32_t hop          = 160;
++    int32_t sample_rate  = 16000;
++    int32_t d_model      = 1280;
++    int32_t n_head       = 20;
++    int32_t n_layer      = 32;
++    int32_t n_proj       = 2048;
++    int32_t chunk_frames = 100; // 2 * n_window: the conv stem runs on chunks of this many mel frames
++    float   eps          = 1e-5f;
++
++    // thinker layers
++    int32_t t_n_layer   = 5;
++    int32_t t_n_embd    = 2048;
++    int32_t t_n_head    = 32;
++    int32_t t_n_head_kv = 4;
++    int32_t t_d_head    = 128;
++    int32_t t_n_expert  = 128;
++    int32_t t_n_used    = 8;
++    int32_t t_n_ff_exp  = 768;
++    float   t_eps       = 1e-6f;
++    float   t_rope_base = 1e6f;
++    int32_t n_prefix    = 14; // chat header rows before <|audio_start|>
++
++    // streaming
++    int32_t hop_frames    = 32; // mel frames per step
++    int32_t hold          = 2;  // rows of a step that the next step may still change
++    int32_t window_chunks = 8;  // a step encodes at most this many chunks
++
++    // adapter
++    int32_t a_in     = 2048;
++    int32_t a_hidden = 4096;
++    int32_t a_out    = 8192;
++    float   a_cap    = 0.0f;
++    int32_t inject_layer = 3;
++    int32_t pause_layer  = 14;
++};
++
++// conv stem: three 3x3 convs with stride 2 and padding 1
++int64_t conv_len(int64_t n) {
++    for (int i = 0; i < 3; i++) {
++        n = (n - 1) / 2 + 1;
++    }
++    return n;
++}
++
++} // namespace
++
++struct common_ear {
++    common_ear_params params;
++    common_ear_info   info;
++    ear_hparams       hp;
++
++    ggml_backend_dev_t          dev_gpu = nullptr;
++    ggml_backend_ptr            backend_gpu;
++    ggml_backend_ptr            backend_cpu;
++    std::vector<ggml_backend_t> backends;
++    ggml_backend_sched_ptr      sched;
++
++    // weights of the encoder and of the adapter
++    ggml_context_ptr        ctx_enc, ctx_adp;
++    ggml_backend_buffer_ptr buf_enc, buf_adp;
++
++    ggml_tensor * conv_w[3] = {}, * conv_b[3] = {};
++    ggml_tensor * conv_out_w = nullptr;
++    std::vector<ear_enc_layer> layers;
++    ggml_tensor * post_ln_w = nullptr, * post_ln_b = nullptr;
++    ggml_tensor * mm1_w = nullptr, * mm1_b = nullptr, * mm2_w = nullptr, * mm2_b = nullptr;
++
++    ggml_tensor * adp_lin_w = nullptr, * adp_lin_b = nullptr;
++    ggml_tensor * adp_norm_w = nullptr, * adp_norm_b = nullptr;
++    ggml_tensor * adp_up_w = nullptr, * adp_up_b = nullptr;
++    ggml_tensor * adp_down_w = nullptr, * adp_down_b = nullptr;
++
++    std::vector<float> prompt_embeds; // [n_prefix + 2, t_n_embd]
++    std::vector<float> turn_w;
++    float              turn_b = 0.0f;
++
++    // mel
++    std::vector<double> hann;
++    std::vector<double> fft_cos, fft_sin;
++    std::vector<float>  mel_filters; // [n_mel, n_fft / 2 + 1]
++    std::vector<float>  pos_emb;     // [conv_len(chunk_frames), d_model]
++
++    // thinker layers
++    llama_model_ptr   thinker_model;
++    llama_context_ptr thinker;
++    std::vector<bool> seq_used; // seq 0 holds the prefix rows
++
++    std::vector<float> row_start; // the row of <|audio_start|>, the same for every sound
++    std::vector<float> state_start;
++
++    std::vector<uint8_t> buf_graph;
++
++    common_ear_timings timings;
++};
++
++struct common_ear_stream {
++    common_ear * ear  = nullptr;
++    bool         live = true;
++    bool         ended = false;
++
++    std::vector<float> pcm;
++    std::vector<float> logmel;          // [n_frames, n_mel] log10 mel, not scaled yet
++    int64_t            n_frames = 0;
++    float              mel_max  = -1e30f;
++
++    int64_t t_done = 0; // mel frames that the last step covered
++    int64_t n_kept = 0; // encoder rows kept so far
++
++    std::vector<float> pending; // kept encoder rows that the thinker has not read yet
++    int64_t            n_thinker = 0; // encoder rows that the thinker has read
++    llama_seq_id       seq = -1;
++
++    std::vector<float> rows; // [n, a_out]
++
++    // output of the last step, the sound may end without a new frame
++    std::vector<float> last_r;
++    int64_t            last_base = 0;
++    int64_t            last_t    = -1;
++    float              last_max  = 0.0f;
++
++    common_ear_stages stages;
++};
++
++namespace {
++
++//
++// mel spectrogram, as WhisperFeatureExtractor(feature_size=128, hop_length=160, n_fft=400)
++//
++
++double hz_to_mel(double f) {
++    const double min_log_hz = 1000.0, min_log_mel = 15.0, logstep = 27.0 / std::log(6.4);
++    return f >= min_log_hz ? min_log_mel + std::log(f / min_log_hz) * logstep : 3.0 * f / 200.0;
++}
++
++double mel_to_hz(double m) {
++    const double min_log_hz = 1000.0, min_log_mel = 15.0, logstep = std::log(6.4) / 27.0;
++    return m >= min_log_mel ? min_log_hz * std::exp(logstep * (m - min_log_mel)) : 200.0 * m / 3.0;
++}
++
++void mel_init(common_ear * ear) {
++    const auto & hp     = ear->hp;
++    const int    n_fft  = hp.n_fft;
++    const int    n_bins = n_fft / 2 + 1;
++
++    ear->hann.resize(n_fft);
++    ear->fft_cos.resize(n_fft);
++    ear->fft_sin.resize(n_fft);
++    for (int i = 0; i < n_fft; i++) {
++        ear->hann[i]    = 0.5 * (1.0 - std::cos(2.0 * EAR_PI * i / n_fft)); // periodic
++        ear->fft_cos[i] = std::cos(2.0 * EAR_PI * i / n_fft);
++        ear->fft_sin[i] = std::sin(2.0 * EAR_PI * i / n_fft);
++    }
++
++    // slaney scale, slaney norm, 0 .. sample_rate / 2
++    const double mel_lo = hz_to_mel(0.0), mel_hi = hz_to_mel(hp.sample_rate / 2.0);
++    std::vector<double> f(hp.n_mel + 2);
++    for (int i = 0; i < hp.n_mel + 2; i++) {
++        f[i] = mel_to_hz(mel_lo + (mel_hi - mel_lo) * i / (hp.n_mel + 1));
++    }
++    ear->mel_filters.assign((size_t) hp.n_mel * n_bins, 0.0f);
++    for (int m = 0; m < hp.n_mel; m++) {
++        const double enorm = 2.0 / (f[m + 2] - f[m]);
++        for (int k = 0; k < n_bins; k++) {
++            const double freq = (hp.sample_rate / 2.0) * k / (n_bins - 1);
++            const double down = (freq - f[m]) / (f[m + 1] - f[m]);
++            const double up   = (f[m + 2] - freq) / (f[m + 2] - f[m + 1]);
++            ear->mel_filters[(size_t) m * n_bins + k] = (float) (std::max(0.0, std::min(down, up)) * enorm);
++        }
++    }
++
++    // sinusoids of the encoder, each chunk counts from 0
++    const int n_pos = (int) conv_len(hp.chunk_frames);
++    const int half  = hp.d_model / 2;
++    ear->pos_emb.resize((size_t) n_pos * hp.d_model);
++    const double inc = std::log(10000.0) / (half - 1);
++    for (int p = 0; p < n_pos; p++) {
++        for (int i = 0; i < half; i++) {
++            const double t = p * std::exp(-inc * i);
++            ear->pos_emb[(size_t) p * hp.d_model + i]        = (float) std::sin(t);
++            ear->pos_emb[(size_t) p * hp.d_model + half + i] = (float) std::cos(t);
++        }
++    }
++}
++
++// DFT of n real values: halves while n is even, then the plain sum. out: re, im interleaved
++void ear_fft(const common_ear * ear, const double * in, int n, int stride, double * out, std::vector<double> & tmp, size_t tmp_off) {
++    const int n_fft = ear->hp.n_fft;
++    if (n % 2 != 0 || n <= 4) {
++        const int step = n_fft / n; // n divides n_fft
++        for (int k = 0; k < n; k++) {
++            double re = 0.0, im = 0.0;
++            for (int j = 0; j < n; j++) {
++                const int idx = (int) (((int64_t) k * j) % n) * step;
++                re += in[j * stride] * ear->fft_cos[idx];
++                im -= in[j * stride] * ear->fft_sin[idx];
++            }
++            out[2 * k]     = re;
++            out[2 * k + 1] = im;
++        }
++        return;
++    }
++    const int h = n / 2;
++    double * even = tmp.data() + tmp_off;
++    double * odd  = even + 2 * h;
++    ear_fft(ear, in,          h, stride * 2, even, tmp, tmp_off + 4 * h);
++    ear_fft(ear, in + stride, h, stride * 2, odd,  tmp, tmp_off + 4 * h);
++    const int step = n_fft / n;
++    for (int k = 0; k < h; k++) {
++        const double c = ear->fft_cos[k * step], s = -ear->fft_sin[k * step];
++        const double re = c * odd[2 * k] - s * odd[2 * k + 1];
++        const double im = c * odd[2 * k + 1] + s * odd[2 * k];
++        out[2 * k]           = even[2 * k] + re;
++        out[2 * k + 1]       = even[2 * k + 1] + im;
++        out[2 * (k + h)]     = even[2 * k] - re;
++        out[2 * (k + h) + 1] = even[2 * k + 1] - im;
++    }
++}
++
++// log10 mel of frames [k0, k1) of the samples. A frame is centered on sample k * hop, the start is mirrored;
++// the end is mirrored too when the sound is over there (mirror_end), otherwise the samples must exist
++void mel_frames(const common_ear * ear, const std::vector<float> & pcm, int64_t k0, int64_t k1, bool mirror_end, std::vector<float> & out) {
++    const auto &  hp     = ear->hp;
++    const int     n_fft  = hp.n_fft;
++    const int     n_bins = n_fft / 2 + 1;
++    const int64_t n      = (int64_t) pcm.size();
++
++    std::vector<double> frame(n_fft), spec(2 * n_fft), tmp(4 * n_fft), power(n_bins);
++    out.resize((size_t) (k1 - k0) * hp.n_mel);
++
++    for (int64_t k = k0; k < k1; k++) {
++        for (int i = 0; i < n_fft; i++) {
++            int64_t j = k * hp.hop - n_fft / 2 + i;
++            if (j < 0) {
++                j = -j;
++            }
++            if (j >= n) {
++                j = mirror_end ? 2 * n - 2 - j : -1;
++            }
++            frame[i] = j >= 0 && j < n ? (double) pcm[j] * ear->hann[i] : 0.0;
++        }
++        ear_fft(ear, frame.data(), n_fft, 1, spec.data(), tmp, 0);
++        for (int b = 0; b < n_bins; b++) {
++            power[b] = spec[2 * b] * spec[2 * b] + spec[2 * b + 1] * spec[2 * b + 1];
++        }
++        float * dst = out.data() + (size_t) (k - k0) * hp.n_mel;
++        for (int m = 0; m < hp.n_mel; m++) {
++            const float * w = ear->mel_filters.data() + (size_t) m * n_bins;
++            double acc = 0.0;
++            for (int b = 0; b < n_bins; b++) {
++                acc += w[b] * power[b];
++            }
++            dst[m] = (float) std::log10(std::max(acc, 1e-10));
++        }
++    }
++}
++
++//
++// graphs
++//
++
++struct ear_graph {
++    ggml_context_ptr ctx;
++    ggml_cgraph *    gf = nullptr;
++};
++
++ear_graph graph_new(common_ear * ear) {
++    ggml_init_params ip = { ear->buf_graph.size(), ear->buf_graph.data(), /*no_alloc =*/ true };
++    ear_graph g;
++    g.ctx.reset(ggml_init(ip));
++    g.gf = ggml_new_graph_custom(g.ctx.get(), EAR_MAX_NODES, false);
++    return g;
++}
++
++ggml_tensor * linear(ggml_context * ctx, ggml_tensor * w, ggml_tensor * b, ggml_tensor * x) {
++    x = ggml_mul_mat(ctx, w, x);
++    return b ? ggml_add(ctx, x, b) : x;
++}
++
++ggml_tensor * layer_norm(ggml_context * ctx, ggml_tensor * w, ggml_tensor * b, ggml_tensor * x, float eps) {
++    x = ggml_norm(ctx, x, eps);
++    return ggml_add(ctx, ggml_mul(ctx, x, w), b);
++}
++
++// mel: [w, n_mel, 1, n_chunks], pos: [d_model, n_tok_all]; returns the rows [n_proj, n_out]
++ggml_tensor * build_encoder(common_ear * ear, ggml_context * ctx, ggml_tensor * mel, ggml_tensor * pos, int64_t n_out) {
++    const auto & hp = ear->hp;
++
++    ggml_tensor * x = mel;
++    for (int i = 0; i < 3; i++) {
++        x = ggml_conv_2d(ctx, ear->conv_w[i], x, 2, 2, 1, 1, 1, 1);
++        x = ggml_add(ctx, x, ggml_reshape_4d(ctx, ear->conv_b[i], 1, 1, x->ne[2], 1));
++        x = ggml_gelu_erf(ctx, x);
++    }
++    // [ow, oh, oc, n_chunks] -> [oh, oc, ow, n_chunks] -> [oh * oc, ow * n_chunks]: the feature index is c * oh + f
++    x = ggml_cont(ctx, ggml_permute(ctx, x, 2, 0, 1, 3));
++    x = ggml_reshape_2d(ctx, x, x->ne[0] * x->ne[1], x->ne[2] * x->ne[3]);
++    x = ggml_mul_mat(ctx, ear->conv_out_w, x);
++    x = ggml_add(ctx, x, pos);
++
++    // the rows of the padding of the last chunk are dropped
++    if (n_out < x->ne[1]) {
++        x = ggml_cont(ctx, ggml_view_2d(ctx, x, x->ne[0], n_out, x->nb[1], 0));
++    }
++
++    const int64_t n_tok  = n_out;
++    const int64_t d_head = hp.d_model / hp.n_head;
++    const float   scale  = 1.0f / std::sqrt((float) d_head);
++
++    for (const auto & l : ear->layers) {
++        ggml_tensor * h = layer_norm(ctx, l.ln1_w, l.ln1_b, x, hp.eps);
++
++        ggml_tensor * q = linear(ctx, l.q_w, l.q_b, h);
++        ggml_tensor * k = linear(ctx, l.k_w, l.k_b, h);
++        ggml_tensor * v = linear(ctx, l.v_w, l.v_b, h);
++        q = ggml_permute(ctx, ggml_reshape_3d(ctx, q, d_head, hp.n_head, n_tok), 0, 2, 1, 3);
++        k = ggml_permute(ctx, ggml_reshape_3d(ctx, k, d_head, hp.n_head, n_tok), 0, 2, 1, 3);
++        v = ggml_cont(ctx, ggml_permute(ctx, ggml_reshape_3d(ctx, v, d_head, hp.n_head, n_tok), 1, 2, 0, 3));
++
++        ggml_tensor * kq = ggml_mul_mat(ctx, k, q);
++        kq = ggml_soft_max_ext(ctx, kq, nullptr, scale, 0.0f);
++        ggml_tensor * kqv = ggml_mul_mat(ctx, v, kq);
++        h = ggml_permute(ctx, kqv, 0, 2, 1, 3); // [d_head, n_head, n_tok]
++        h = ggml_cont_2d(ctx, h, hp.d_model, n_tok);
++        x = ggml_add(ctx, x, linear(ctx, l.o_w, l.o_b, h));
++
++        h = layer_norm(ctx, l.ln2_w, l.ln2_b, x, hp.eps);
++        h = ggml_gelu_erf(ctx, linear(ctx, l.up_w, l.up_b, h));
++        x = ggml_add(ctx, x, linear(ctx, l.down_w, l.down_b, h));
++    }
++
++    x = layer_norm(ctx, ear->post_ln_w, ear->post_ln_b, x, hp.eps);
++    x = ggml_gelu_erf(ctx, linear(ctx, ear->mm1_w, ear->mm1_b, x));
++    x = linear(ctx, ear->mm2_w, ear->mm2_b, x);
++    return x;
++}
++
++// x: [a_in, n] already capped; returns [a_out, n]
++ggml_tensor * build_adapter(common_ear * ear, ggml_context * ctx, ggml_tensor * x) {
++    ggml_tensor * a = linear(ctx, ear->adp_lin_w, ear->adp_lin_b, x);
++    ggml_tensor * h = layer_norm(ctx, ear->adp_norm_w, ear->adp_norm_b, x, 1e-5f);
++    h = ggml_gelu_erf(ctx, linear(ctx, ear->adp_up_w, ear->adp_up_b, h));
++    h = linear(ctx, ear->adp_down_w, ear->adp_down_b, h);
++    return ggml_add(ctx, a, h);
++}
++
++bool graph_compute(common_ear * ear, ear_graph & g, ggml_tensor * out, std::vector<std::pair<ggml_tensor *, const std::vector<float> *>> inputs,
++        float * dst) {
++    ggml_build_forward_expand(g.gf, out);
++    ggml_backend_sched_reset(ear->sched.get());
++    if (!ggml_backend_sched_alloc_graph(ear->sched.get(), g.gf)) {
++        LOG_ERR("%s: failed to allocate the graph\n", __func__);
++        return false;
++    }
++    for (auto & [t, data] : inputs) {
++        GGML_ASSERT(ggml_nbytes(t) == data->size() * sizeof(float));
++        ggml_backend_tensor_set(t, data->data(), 0, ggml_nbytes(t));
++    }
++    if (ggml_backend_sched_graph_compute(ear->sched.get(), g.gf) != GGML_STATUS_SUCCESS) {
++        LOG_ERR("%s: failed to compute the graph\n", __func__);
++        return false;
++    }
++    ggml_backend_tensor_get(out, dst, 0, ggml_nbytes(out));
++    return true;
++}
++
++// rows of n_frames mel frames: 13 per full chunk, plus those of the partial one
++int64_t rows_for_frames(const common_ear * ear, int64_t n_frames) {
++    const int64_t chunk = ear->hp.chunk_frames;
++    const int64_t left  = n_frames % chunk;
++    return n_frames / chunk * conv_len(chunk) + (left ? conv_len(left) : 0);
++}
++
++// mel: [n_frames, n_mel] scaled. pad: the last chunk is padded with zeros to a full one (what the reference does when
++// the pass holds a full chunk, which only the last step of a sound shorter than one chunk does not)
++bool encode_window(common_ear * ear, const float * mel, int64_t n_frames, bool pad, std::vector<float> & rows) {
++    const auto &  hp       = ear->hp;
++    const int64_t chunk    = hp.chunk_frames;
++    const int64_t n_chunks = (n_frames + chunk - 1) / chunk;
++    const int64_t w        = pad ? chunk : n_frames;
++    const int64_t n_pos    = conv_len(w);
++    const int64_t n_out    = rows_for_frames(ear, n_frames);
++
++    GGML_ASSERT(n_frames > 0 && (pad || n_chunks == 1));
++
++    const int64_t t_start = ggml_time_us();
++
++    std::vector<float> inp((size_t) w * hp.n_mel * n_chunks, 0.0f);
++    for (int64_t t = 0; t < n_frames; t++) {
++        const int64_t c = t / chunk, tc = t % chunk;
++        for (int m = 0; m < hp.n_mel; m++) {
++            inp[(size_t) ((c * hp.n_mel + m) * w + tc)] = mel[t * hp.n_mel + m];
++        }
++    }
++    std::vector<float> pos((size_t) hp.d_model * n_pos * n_chunks);
++    for (int64_t c = 0; c < n_chunks; c++) {
++        std::copy(ear->pos_emb.begin(), ear->pos_emb.begin() + n_pos * hp.d_model, pos.begin() + c * n_pos * hp.d_model);
++    }
++
++    ear_graph g = graph_new(ear);
++    ggml_tensor * t_mel = ggml_new_tensor_4d(g.ctx.get(), GGML_TYPE_F32, w, hp.n_mel, 1, n_chunks);
++    ggml_tensor * t_pos = ggml_new_tensor_2d(g.ctx.get(), GGML_TYPE_F32, hp.d_model, n_pos * n_chunks);
++    ggml_set_input(t_mel);
++    ggml_set_input(t_pos);
++    ggml_tensor * out = build_encoder(ear, g.ctx.get(), t_mel, t_pos, n_out);
++    ggml_set_output(out);
++
++    rows.resize((size_t) n_out * hp.n_proj);
++    const bool ok = graph_compute(ear, g, out, { { t_mel, &inp }, { t_pos, &pos } }, rows.data());
++
++    ear->timings.t_enc_ms += (ggml_time_us() - t_start) / 1e3;
++    ear->timings.n_enc++;
++    return ok;
++}
++
++// states: [n, a_in] -> appends [n, a_out] to out
++bool adapter_run(common_ear * ear, const float * states, int64_t n, std::vector<float> & out) {
++    const auto &  hp      = ear->hp;
++    const int64_t t_start = ggml_time_us();
++
++    for (int64_t off = 0; off < n; off += ear->params.n_batch) {
++        const int64_t nb = std::min<int64_t>(ear->params.n_batch, n - off);
++
++        std::vector<float> x(states + off * hp.a_in, states + (off + nb) * hp.a_in);
++        if (hp.a_cap > 0.0f) {
++            for (int64_t i = 0; i < nb; i++) {
++                float * row = x.data() + i * hp.a_in;
++                double  sq  = 0.0;
++                for (int j = 0; j < hp.a_in; j++) {
++                    sq += (double) row[j] * row[j];
++                }
++                const float s = std::min(1.0f, hp.a_cap / (float) std::sqrt(sq));
++                if (s < 1.0f) {
++                    for (int j = 0; j < hp.a_in; j++) {
++                        row[j] *= s;
++                    }
++                }
++            }
++        }
++
++        ear_graph g = graph_new(ear);
++        ggml_tensor * t_x = ggml_new_tensor_2d(g.ctx.get(), GGML_TYPE_F32, hp.a_in, nb);
++        ggml_set_input(t_x);
++        ggml_tensor * t_out = build_adapter(ear, g.ctx.get(), t_x);
++        ggml_set_output(t_out);
++
++        const size_t at = out.size();
++        out.resize(at + (size_t) nb * hp.a_out);
++        if (!graph_compute(ear, g, t_out, { { t_x, &x } }, out.data() + at)) {
++            return false;
++        }
++    }
++
++    ear->timings.t_adapter_ms += (ggml_time_us() - t_start) / 1e3;
++    ear->timings.n_adapter++;
++    return true;
++}
++
++// rows: [n, t_n_embd] at the positions pos0 .. of a sequence -> appends their states [n, t_n_embd]
++bool thinker_decode(common_ear * ear, llama_seq_id seq, llama_pos pos0, const float * rows, int64_t n, std::vector<float> & states) {
++    const auto &    hp      = ear->hp;
++    llama_context * lctx    = ear->thinker.get();
++    const int64_t   t_start = ggml_time_us();
++
++    for (int64_t off = 0; off < n; off += ear->params.n_batch) {
++        const int64_t nb = std::min<int64_t>(ear->params.n_batch, n - off);
++
++        llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
++        for (int64_t i = 0; i < nb; i++) {
++            const llama_embd row = { rows + (off + i) * hp.t_n_embd, 1, (size_t) hp.t_n_embd };
++            const int32_t    idx = llama_batch_ext_add_embd(batch.get(), seq, row);
++            if (idx < 0) {
++                LOG_ERR("%s: failed to add a row to the batch (error %d)\n", __func__, idx);
++                return false;
++            }
++            const llama_pos p = pos0 + (llama_pos) (off + i);
++            llama_batch_ext_set_pos(batch.get(), idx, &p);
++            llama_batch_ext_set_output_embd(batch.get(), idx, true);
++        }
++        const int32_t ret = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
++        if (ret != 0) {
++            LOG_ERR("%s: the thinker layers failed (error %d)%s\n", __func__, ret, ret == 1 ? ": too much sound is open at once, see n_ctx" : "");
++            return false;
++        }
++        // the output of the last layer, before the output norm
++        const float * h = llama_get_embeddings_layer_inp(lctx, hp.t_n_layer);
++        states.insert(states.end(), h, h + nb * hp.t_n_embd);
++    }
++
++    ear->timings.t_thinker_ms += (ggml_time_us() - t_start) / 1e3;
++    ear->timings.n_thinker++;
++    return true;
++}
++
++//
++// loading
++//
++
++struct ear_file {
++    std::string      path;
++    gguf_context_ptr gguf;
++    ggml_context_ptr meta;
++    std::ifstream    f;
++
++    uint32_t u32(const char * key, uint32_t def) const {
++        const int64_t i = gguf_find_key(gguf.get(), key);
++        return i < 0 ? def : gguf_get_val_u32(gguf.get(), i);
++    }
++    float f32(const char * key, float def) const {
++        const int64_t i = gguf_find_key(gguf.get(), key);
++        return i < 0 ? def : gguf_get_val_f32(gguf.get(), i);
++    }
++    const ggml_tensor * info(const std::string & name) const {
++        const ggml_tensor * t = ggml_get_tensor(meta.get(), name.c_str());
++        if (!t) {
++            throw std::runtime_error("tensor " + name + " is missing");
++        }
++        return t;
++    }
++    void read(const std::string & name, void * dst, size_t n_bytes) {
++        const int64_t i = gguf_find_tensor(gguf.get(), name.c_str());
++        if (i < 0) {
++            throw std::runtime_error("tensor " + name + " is missing");
++        }
++        f.seekg((std::streamoff) (gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), i)), std::ios::beg);
++        if (!f.read((char *) dst, (std::streamsize) n_bytes)) {
++            throw std::runtime_error("failed to read " + name);
++        }
++    }
++    // values of a tensor as F32
++    std::vector<float> read_f32(const std::string & name) {
++        const ggml_tensor *  t = info(name);
++        std::vector<uint8_t> raw(ggml_nbytes(t));
++        read(name, raw.data(), raw.size());
++        std::vector<float> out(ggml_nelements(t));
++        if (t->type == GGML_TYPE_F32) {
++            memcpy(out.data(), raw.data(), raw.size());
++        } else if (t->type == GGML_TYPE_F16) {
++            ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), out.data(), (int64_t) out.size());
++        } else {
++            const auto * traits = ggml_get_type_traits(t->type);
++            if (!traits || !traits->to_float) {
++                throw std::runtime_error("tensor " + name + " has an unsupported type");
++            }
++            traits->to_float(raw.data(), out.data(), (int64_t) out.size());
++        }
++        return out;
++    }
++};
++
++// creates the tensors `names` in a new context on buft and reads their data
++void load_tensors(ear_file & file, const std::vector<std::string> & names, ggml_backend_buffer_type_t buft,
++        ggml_context_ptr & ctx, ggml_backend_buffer_ptr & buf, std::map<std::string, ggml_tensor *> & out) {
++    ggml_init_params ip = { ggml_tensor_overhead() * (names.size() + 1), nullptr, /*no_alloc =*/ true };
++    ctx.reset(ggml_init(ip));
++    for (const auto & name : names) {
++        ggml_tensor * t = ggml_dup_tensor(ctx.get(), file.info(name));
++        ggml_set_name(t, name.c_str());
++        out[name] = t;
++    }
++    buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft));
++    if (!buf) {
++        throw std::runtime_error("failed to allocate the weights");
++    }
++    ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    std::vector<uint8_t> data;
++    for (const auto & name : names) {
++        ggml_tensor * t = out[name];
++        data.resize(ggml_nbytes(t));
++        file.read(name, data.data(), data.size());
++        ggml_backend_tensor_set(t, data.data(), 0, data.size());
++    }
++}
++
++struct thinker_source {
++    ear_file *  file;
++    std::string prefix;
++};
++
++void thinker_set_tensor_data(ggml_tensor * t, void * user_data) {
++    auto *            src  = (thinker_source *) user_data;
++    const std::string name = src->prefix + t->name;
++    std::vector<uint8_t> buf(ggml_nbytes(t), 0);
++    if (gguf_find_tensor(src->file->gguf.get(), name.c_str()) >= 0) {
++        if (ggml_nbytes(src->file->info(name)) != buf.size()) {
++            throw std::runtime_error("unexpected size of " + name);
++        }
++        src->file->read(name, buf.data(), buf.size());
++    } else {
++        // the layers are cut from a larger model: no token embedding, no output head. The output norm is not used, the states
++        // are read before it
++        // libllama also creates the optional tensors of the arch: biases stay 0, scales are 1
++        const std::string n = t->name;
++        auto ends_with = [&](const char * suffix) {
++            const size_t len = strlen(suffix);
++            return n.size() >= len && n.compare(n.size() - len, len, suffix) == 0;
++        };
++        const bool ones = n == "output_norm.weight" || ends_with("scale");
++        if (t->type != GGML_TYPE_F32 || (!ones && !ends_with(".bias") && n != "token_embd.weight" && n != "output.weight")) {
++            throw std::runtime_error("tensor " + name + " is missing");
++        }
++        if (ones) {
++            std::fill((float *) buf.data(), (float *) buf.data() + ggml_nelements(t), 1.0f);
++        }
++    }
++    ggml_backend_tensor_set(t, buf.data(), 0, buf.size());
++}
++
++void thinker_load(common_ear * ear, ear_file & file) {
++    const auto &      hp     = ear->hp;
++    const std::string prefix = "ear.";
++    const std::string arch   = "qwen3moe";
++
++    gguf_context_ptr g(gguf_init_empty());
++    auto key = [&](const char * k) { return arch + "." + k; };
++    gguf_set_val_str(g.get(), "general.architecture", arch.c_str());
++    gguf_set_val_str(g.get(), "tokenizer.ggml.model", "none");
++    gguf_set_val_u32(g.get(), key("vocab_size").c_str(), 1);
++    gguf_set_val_u32(g.get(), key("context_length").c_str(), 32768);
++    gguf_set_val_u32(g.get(), key("embedding_length").c_str(), hp.t_n_embd);
++    gguf_set_val_u32(g.get(), key("feed_forward_length").c_str(), hp.t_n_ff_exp);
++    gguf_set_val_u32(g.get(), key("block_count").c_str(), hp.t_n_layer);
++    gguf_set_val_u32(g.get(), key("attention.head_count").c_str(), hp.t_n_head);
++    gguf_set_val_u32(g.get(), key("attention.head_count_kv").c_str(), hp.t_n_head_kv);
++    gguf_set_val_u32(g.get(), key("attention.key_length").c_str(), hp.t_d_head);
++    gguf_set_val_u32(g.get(), key("attention.value_length").c_str(), hp.t_d_head);
++    gguf_set_val_f32(g.get(), key("attention.layer_norm_rms_epsilon").c_str(), hp.t_eps);
++    gguf_set_val_f32(g.get(), key("rope.freq_base").c_str(), hp.t_rope_base);
++    gguf_set_val_u32(g.get(), key("expert_count").c_str(), hp.t_n_expert);
++    gguf_set_val_u32(g.get(), key("expert_used_count").c_str(), hp.t_n_used);
++    gguf_set_val_u32(g.get(), key("expert_feed_forward_length").c_str(), hp.t_n_ff_exp);
++
++    // libllama takes the types from here, the shapes come from the hparams
++    size_t n_tensors = 0;
++    for (int64_t i = 0; i < gguf_get_n_tensors(file.gguf.get()); i++) {
++        const std::string name = gguf_get_tensor_name(file.gguf.get(), i);
++        if (name.rfind(prefix + "blk.", 0) != 0) {
++            continue;
++        }
++        ggml_tensor t = *file.info(name);
++        ggml_set_name(&t, name.substr(prefix.size()).c_str());
++        gguf_add_tensor(g.get(), &t);
++        n_tensors++;
++    }
++    if (n_tensors != (size_t) hp.t_n_layer * 12) {
++        throw std::runtime_error("unexpected thinker tensors");
++    }
++
++    llama_model_params mparams = llama_model_default_params();
++    std::vector<ggml_backend_dev_t> devs;
++    if (ear->dev_gpu) {
++        devs                 = { ear->dev_gpu, nullptr };
++        mparams.devices      = devs.data();
++        mparams.n_gpu_layers = -1;
++    } else {
++        mparams.n_gpu_layers = 0;
++    }
++    const llama_model_tensor_buft_override overrides[] = {
++        { "ffn_(gate|up|down)_exps", ggml_backend_cpu_buffer_type() },
++        { nullptr, nullptr },
++    };
++    if (ear->dev_gpu && ear->params.experts_cpu) {
++        mparams.tensor_buft_overrides = overrides;
++    }
++
++    thinker_source src = { &file, prefix };
++    ear->thinker_model.reset(llama_model_init_from_user(g.get(), thinker_set_tensor_data, &src, mparams));
++    if (!ear->thinker_model) {
++        throw std::runtime_error("failed to load the thinker layers");
++    }
++
++    llama_context_params cparams = llama_context_default_params();
++    cparams.n_ctx           = ear->params.n_ctx;
++    cparams.n_batch         = ear->params.n_batch;
++    cparams.n_ubatch        = ear->params.n_batch;
++    cparams.n_seq_max       = ear->params.n_streams + 1;
++    cparams.n_threads       = ear->params.n_threads;
++    cparams.n_threads_batch = ear->params.n_threads;
++    cparams.kv_unified      = true;
++    cparams.flash_attn_type = ear->params.flash_attn;
++    cparams.no_perf         = true;
++    ear->thinker.reset(llama_init_from_model(ear->thinker_model.get(), cparams));
++    if (!ear->thinker) {
++        throw std::runtime_error("failed to create the thinker context");
++    }
++    llama_set_embeddings_layer_inp(ear->thinker.get(), hp.t_n_layer, true);
++    ear->seq_used.assign(ear->params.n_streams + 1, false);
++    ear->seq_used[0] = true;
++}
++
++//
++// streams
++//
++
++llama_pos stream_pos0(const common_ear * ear) {
++    return ear->hp.n_prefix + 1; // after the chat header and <|audio_start|>
++}
++
++bool stream_seq_acquire(common_ear_stream * s) {
++    common_ear * ear = s->ear;
++    if (s->seq >= 0) {
++        return true;
++    }
++    for (size_t i = 1; i < ear->seq_used.size(); i++) {
++        if (!ear->seq_used[i]) {
++            ear->seq_used[i] = true;
++            s->seq = (llama_seq_id) i;
++            llama_memory_seq_cp(llama_get_memory(ear->thinker.get()), 0, s->seq, -1, -1);
++            return true;
++        }
++    }
++    LOG_ERR("%s: too many sounds are open at once (%d)\n", __func__, ear->params.n_streams);
++    return false;
++}
++
++void stream_seq_release(common_ear_stream * s) {
++    if (s->seq >= 0) {
++        llama_memory_seq_rm(llama_get_memory(s->ear->thinker.get()), s->seq, -1, -1);
++        s->ear->seq_used[s->seq] = false;
++        s->seq = -1;
++    }
++}
++
++// the mel frames [a, t) scaled as Whisper does, with the loudest frame mel_max
++void stream_window(const common_ear_stream * s, const std::vector<float> & logmel, int64_t a, int64_t t, float mel_max, std::vector<float> & out) {
++    const int   n_mel = s->ear->hp.n_mel;
++    const float floor = mel_max - 8.0f;
++    out.resize((size_t) (t - a) * n_mel);
++    const float * src = logmel.data() + (size_t) a * n_mel;
++    for (size_t i = 0; i < out.size(); i++) {
++        out[i] = (std::max(src[i], floor) + 4.0f) / 4.0f;
++    }
++}
++
++int64_t window_start(const common_ear * ear, int64_t t) {
++    const int64_t chunk = ear->hp.chunk_frames;
++    return std::max<int64_t>(0, (t + chunk - 1) / chunk - ear->hp.window_chunks) * chunk;
++}
++
++// the thinker reads the pending rows (and <|audio_end|> when the sound is over), the adapter makes their rows
++bool stream_flush(common_ear_stream * s, bool final) {
++    common_ear * ear = s->ear;
++    const auto & hp  = ear->hp;
++
++    std::vector<float> inp = std::move(s->pending);
++    s->pending.clear();
++    const int64_t n_new = (int64_t) (inp.size() / hp.t_n_embd);
++    if (final) {
++        const float * e = ear->prompt_embeds.data() + (size_t) (hp.n_prefix + 1) * hp.t_n_embd;
++        inp.insert(inp.end(), e, e + hp.t_n_embd);
++    }
++    const int64_t n = (int64_t) (inp.size() / hp.t_n_embd);
++    if (n == 0) {
++        return true;
++    }
++    if (!stream_seq_acquire(s)) {
++        return false;
++    }
++    std::vector<float> states;
++    if (!thinker_decode(ear, s->seq, stream_pos0(ear) + (llama_pos) s->n_thinker, inp.data(), n, states)) {
++        return false;
++    }
++    s->n_thinker += n_new;
++    if (ear->params.keep_stages) {
++        s->stages.states.insert(s->stages.states.end(), states.begin(), states.end());
++    }
++    return adapter_run(ear, states.data(), n, s->rows);
++}
++
++// one step: the encoder reads the mel frames [a, t), the rows that no later step changes are kept
++// r receives all rows of the step, base the index of its first row in the sound
++bool stream_step_encode(common_ear_stream * s, const std::vector<float> & logmel, int64_t t, float mel_max, bool final, std::vector<float> & r, int64_t & base) {
++    common_ear *  ear = s->ear;
++    const int64_t a   = window_start(ear, t);
++    std::vector<float> win;
++    stream_window(s, logmel, a, t, mel_max, win);
++    base = a / ear->hp.chunk_frames * conv_len(ear->hp.chunk_frames);
++    // only the last step of a sound shorter than one chunk runs without a full chunk in its pass
++    const bool pad = !(final && t < ear->hp.chunk_frames);
++    return encode_window(ear, win.data(), t - a, pad, r);
++}
++
++// appends the rows [n_kept, upto) of a step to dst
++void step_take(const common_ear_stream * s, const std::vector<float> & r, int64_t base, int64_t upto, std::vector<float> & dst) {
++    const int n_embd = s->ear->hp.t_n_embd;
++    GGML_ASSERT(s->n_kept >= base);
++    if (upto > s->n_kept) {
++        dst.insert(dst.end(), r.begin() + (s->n_kept - base) * n_embd, r.begin() + (upto - base) * n_embd);
++    }
++}
++
++bool stream_step(common_ear_stream * s, int64_t t, bool final) {
++    common_ear * ear = s->ear;
++    const auto & hp  = ear->hp;
++
++    if (t > 0) {
++        // the sound may end right at a step that already ran, its rows are then the ones held back
++        if (!(final && t == s->last_t && s->mel_max == s->last_max)) {
++            if (!stream_step_encode(s, s->logmel, t, s->mel_max, final, s->last_r, s->last_base)) {
++                return false;
++            }
++            s->last_t   = t;
++            s->last_max = s->mel_max;
++            s->stages.n_enc_passes++;
++        }
++        const int64_t n_r  = (int64_t) (s->last_r.size() / hp.t_n_embd);
++        const int64_t upto = s->last_base + n_r - (final ? 0 : hp.hold);
++        const size_t  at   = s->pending.size();
++        step_take(s, s->last_r, s->last_base, upto, s->pending);
++        if (ear->params.keep_stages) {
++            s->stages.enc_rows.insert(s->stages.enc_rows.end(), s->pending.begin() + at, s->pending.end());
++        }
++        s->n_kept = std::max(s->n_kept, upto);
++        s->t_done = t;
++    }
++    if (s->live || final) {
++        return stream_flush(s, final);
++    }
++    return true;
++}
++
++} // namespace
++
++common_ear * common_ear_init(const common_ear_params & params) {
++    auto ear = std::make_unique<common_ear>();
++    ear->params = params;
++    auto & hp = ear->hp;
++
++    try {
++        ear_file file;
++        file.path = params.path;
++        ggml_context *   meta    = nullptr;
++        gguf_init_params gparams = { /*no_alloc =*/ true, /*ctx =*/ &meta };
++        file.gguf.reset(gguf_init_from_file(params.path.c_str(), gparams));
++        file.meta.reset(meta);
++        if (!file.gguf) {
++            throw std::runtime_error("failed to read the file");
++        }
++        file.f.open(params.path, std::ios::binary);
++        if (!file.f) {
++            throw std::runtime_error("failed to open the file");
++        }
++
++        hp.n_mel        = file.u32("clip.audio.num_mel_bins", hp.n_mel);
++        hp.n_fft        = file.u32("clip.audio.n_fft", hp.n_fft);
++        hp.hop          = file.u32("clip.audio.hop_length", hp.hop);
++        hp.sample_rate  = file.u32("clip.audio.sample_rate", hp.sample_rate);
++        hp.d_model      = file.u32("clip.audio.embedding_length", hp.d_model);
++        hp.n_head       = file.u32("clip.audio.attention.head_count", hp.n_head);
++        hp.n_layer      = file.u32("clip.audio.block_count", hp.n_layer);
++        hp.n_proj       = file.u32("clip.audio.projection_dim", hp.n_proj);
++        hp.chunk_frames = 2 * file.u32("clip.audio.n_window", hp.chunk_frames / 2);
++
++        hp.t_n_layer   = file.u32("qwen4_ear.thinker.block_count", hp.t_n_layer);
++        hp.t_n_embd    = file.u32("qwen4_ear.thinker.embedding_length", hp.t_n_embd);
++        hp.t_n_head    = file.u32("qwen4_ear.thinker.attention.head_count", hp.t_n_head);
++        hp.t_n_head_kv = file.u32("qwen4_ear.thinker.attention.head_count_kv", hp.t_n_head_kv);
++        hp.t_d_head    = file.u32("qwen4_ear.thinker.attention.key_length", hp.t_d_head);
++        hp.t_n_expert  = file.u32("qwen4_ear.thinker.expert_count", hp.t_n_expert);
++        hp.t_n_used    = file.u32("qwen4_ear.thinker.expert_used_count", hp.t_n_used);
++        hp.t_n_ff_exp  = file.u32("qwen4_ear.thinker.expert_feed_forward_length", hp.t_n_ff_exp);
++        hp.t_eps       = file.f32("qwen4_ear.thinker.attention.layer_norm_rms_epsilon", hp.t_eps);
++        hp.t_rope_base = file.f32("qwen4_ear.thinker.rope.freq_base", hp.t_rope_base);
++        hp.n_prefix    = file.u32("qwen4_ear.thinker.prefix_length", hp.n_prefix);
++
++        hp.hop_frames    = file.u32("qwen4_ear.streaming.step_ms", 320) * hp.sample_rate / 1000 / hp.hop;
++        hp.hold          = file.u32("qwen4_ear.streaming.rows_held_back", hp.hold);
++        hp.window_chunks = file.u32("qwen4_ear.streaming.window_s", 8) * hp.sample_rate / hp.hop / hp.chunk_frames;
++
++        hp.a_in         = file.u32("qwen4_ear.adapter.in_dim", hp.a_in);
++        hp.a_hidden     = file.u32("qwen4_ear.adapter.hidden_dim", hp.a_hidden);
++        hp.a_out        = file.u32("qwen4_ear.adapter.out_dim", hp.a_out);
++        hp.a_cap        = file.f32("qwen4_ear.adapter.cap", hp.a_cap);
++        hp.inject_layer = file.u32("qwen4_ear.adapter.inject_after_layer", hp.inject_layer);
++        hp.pause_layer  = file.u32("qwen4_ear.turn_head.read_after_layer", hp.pause_layer);
++
++        if (hp.n_proj != hp.t_n_embd || hp.a_in != hp.t_n_embd || hp.n_fft % 2 != 0 || hp.d_model % hp.n_head != 0 ||
++                hp.hop_frames <= 0 || hp.window_chunks <= 0 || hp.chunk_frames <= 0) {
++            throw std::runtime_error("unexpected sizes");
++        }
++        if (params.n_batch < hp.n_prefix + 1 || params.n_ctx < 2 * params.n_batch || params.n_streams < 1) {
++            throw std::runtime_error("n_batch, n_ctx or n_streams is too small");
++        }
++
++        // device
++        if (params.device != "none") {
++            if (!params.device.empty()) {
++                ear->dev_gpu = ggml_backend_dev_by_name(params.device.c_str());
++                if (!ear->dev_gpu) {
++                    throw std::runtime_error("no device named " + params.device);
++                }
++                if (ggml_backend_dev_type(ear->dev_gpu) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                    ear->dev_gpu = nullptr;
++                }
++            } else {
++                for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
++                    ggml_backend_dev_t dev = ggml_backend_dev_get(i);
++                    if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU) {
++                        ear->dev_gpu = dev;
++                        break;
++                    }
++                }
++            }
++        }
++        if (ear->dev_gpu) {
++            ear->backend_gpu.reset(ggml_backend_dev_init(ear->dev_gpu, nullptr));
++            if (!ear->backend_gpu) {
++                throw std::runtime_error("failed to initialize the device");
++            }
++            ear->backends.push_back(ear->backend_gpu.get());
++        }
++        ear->backend_cpu.reset(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
++        if (!ear->backend_cpu) {
++            throw std::runtime_error("failed to initialize the CPU backend");
++        }
++        ggml_backend_cpu_set_n_threads(ear->backend_cpu.get(), params.n_threads);
++        ear->backends.push_back(ear->backend_cpu.get());
++        ear->sched.reset(ggml_backend_sched_new(ear->backends.data(), nullptr, (int) ear->backends.size(), EAR_MAX_NODES, false, true));
++
++        ggml_backend_buffer_type_t buft_cpu = ggml_backend_get_default_buffer_type(ear->backend_cpu.get());
++        ggml_backend_buffer_type_t buft_dev = ear->dev_gpu ? ggml_backend_get_default_buffer_type(ear->backend_gpu.get()) : buft_cpu;
++
++        // encoder
++        {
++            std::vector<std::string> names;
++            for (int i = 1; i <= 3; i++) {
++                names.push_back("a.conv2d." + std::to_string(i) + ".weight");
++                names.push_back("a.conv2d." + std::to_string(i) + ".bias");
++            }
++            names.push_back("a.conv_out.weight");
++            static const char * parts[] = { "attn_q", "attn_k", "attn_v", "attn_out", "ln1", "ln2", "ffn_up", "ffn_down" };
++            for (int l = 0; l < hp.n_layer; l++) {
++                for (const char * p : parts) {
++                    names.push_back("a.blk." + std::to_string(l) + "." + p + ".weight");
++                    names.push_back("a.blk." + std::to_string(l) + "." + p + ".bias");
++                }
++            }
++            for (const char * n : { "a.post_ln.weight", "a.post_ln.bias", "mm.a.mlp.1.weight", "mm.a.mlp.1.bias", "mm.a.mlp.2.weight", "mm.a.mlp.2.bias" }) {
++                names.push_back(n);
++            }
++            std::map<std::string, ggml_tensor *> t;
++            load_tensors(file, names, buft_dev, ear->ctx_enc, ear->buf_enc, t);
++            for (int i = 0; i < 3; i++) {
++                ear->conv_w[i] = t["a.conv2d." + std::to_string(i + 1) + ".weight"];
++                ear->conv_b[i] = t["a.conv2d." + std::to_string(i + 1) + ".bias"];
++            }
++            ear->conv_out_w = t["a.conv_out.weight"];
++            ear->layers.resize(hp.n_layer);
++            for (int l = 0; l < hp.n_layer; l++) {
++                auto   get = [&](const char * p, const char * s) { return t["a.blk." + std::to_string(l) + "." + p + "." + s]; };
++                auto & L   = ear->layers[l];
++                L.q_w = get("attn_q", "weight");      L.q_b = get("attn_q", "bias");
++                L.k_w = get("attn_k", "weight");      L.k_b = get("attn_k", "bias");
++                L.v_w = get("attn_v", "weight");      L.v_b = get("attn_v", "bias");
++                L.o_w = get("attn_out", "weight");    L.o_b = get("attn_out", "bias");
++                L.ln1_w = get("ln1", "weight");       L.ln1_b = get("ln1", "bias");
++                L.ln2_w = get("ln2", "weight");       L.ln2_b = get("ln2", "bias");
++                L.up_w = get("ffn_up", "weight");     L.up_b = get("ffn_up", "bias");
++                L.down_w = get("ffn_down", "weight"); L.down_b = get("ffn_down", "bias");
++            }
++            ear->post_ln_w = t["a.post_ln.weight"];
++            ear->post_ln_b = t["a.post_ln.bias"];
++            ear->mm1_w = t["mm.a.mlp.1.weight"];
++            ear->mm1_b = t["mm.a.mlp.1.bias"];
++            ear->mm2_w = t["mm.a.mlp.2.weight"];
++            ear->mm2_b = t["mm.a.mlp.2.bias"];
++        }
++
++        // adapter
++        {
++            std::vector<std::string> names;
++            for (const char * p : { "lin", "norm", "up", "down" }) {
++                names.push_back(std::string("ear.adapter.") + p + ".weight");
++                names.push_back(std::string("ear.adapter.") + p + ".bias");
++            }
++            std::map<std::string, ggml_tensor *> t;
++            load_tensors(file, names, params.adapter_cpu ? buft_cpu : buft_dev, ear->ctx_adp, ear->buf_adp, t);
++            ear->adp_lin_w  = t["ear.adapter.lin.weight"];   ear->adp_lin_b  = t["ear.adapter.lin.bias"];
++            ear->adp_norm_w = t["ear.adapter.norm.weight"];  ear->adp_norm_b = t["ear.adapter.norm.bias"];
++            ear->adp_up_w   = t["ear.adapter.up.weight"];    ear->adp_up_b   = t["ear.adapter.up.bias"];
++            ear->adp_down_w = t["ear.adapter.down.weight"];  ear->adp_down_b = t["ear.adapter.down.bias"];
++        }
++
++        ear->prompt_embeds = file.read_f32("ear.prompt_embeds");
++        if (ear->prompt_embeds.size() != (size_t) (hp.n_prefix + 2) * hp.t_n_embd) {
++            throw std::runtime_error("unexpected size of ear.prompt_embeds");
++        }
++        ear->turn_w = file.read_f32("ear.turn_head.weight");
++        ear->turn_b = file.read_f32("ear.turn_head.bias").at(0);
++
++        ear->buf_graph.resize(ggml_tensor_overhead() * EAR_MAX_NODES + ggml_graph_overhead_custom(EAR_MAX_NODES, false));
++        mel_init(ear.get());
++
++        thinker_load(ear.get(), file);
++
++        auto & info = ear->info;
++        info.sample_rate  = hp.sample_rate;
++        info.n_embd       = hp.a_out;
++        info.n_embd_pause = (int32_t) ear->turn_w.size();
++        info.inject_layer = hp.inject_layer;
++        info.pause_layer  = hp.pause_layer;
++        info.step_ms      = hp.hop_frames * hp.hop * 1000 / hp.sample_rate;
++        info.has_gpu      = ear->dev_gpu != nullptr;
++        const size_t n_enc = ggml_backend_buffer_get_size(ear->buf_enc.get());
++        const size_t n_adp = ggml_backend_buffer_get_size(ear->buf_adp.get());
++        info.n_bytes_dev  = ear->dev_gpu ? n_enc + (params.adapter_cpu ? 0 : n_adp) : 0;
++        info.n_bytes_host = n_enc + n_adp - info.n_bytes_dev;
++
++        // reserve the largest encoder graph, then the fixed rows: the chat header and <|audio_start|>
++        {
++            const int64_t n_frames = (int64_t) hp.chunk_frames * hp.window_chunks;
++            std::vector<float> mel((size_t) n_frames * hp.n_mel, 0.0f), rows;
++            if (!encode_window(ear.get(), mel.data(), n_frames, true, rows)) {
++                throw std::runtime_error("the encoder failed");
++            }
++            std::vector<float> states;
++            if (!thinker_decode(ear.get(), 0, 0, ear->prompt_embeds.data(), hp.n_prefix + 1, states)) {
++                throw std::runtime_error("the thinker layers failed");
++            }
++            ear->state_start.assign(states.end() - hp.t_n_embd, states.end());
++            if (!adapter_run(ear.get(), ear->state_start.data(), 1, ear->row_start)) {
++                throw std::runtime_error("the adapter failed");
++            }
++
++            // a GPU builds each of its kernels at the first use, and a pass with another count of rows takes other kernels.
++            // Run the counts that the steps of a live sound have now, so that no step waits for a kernel later
++            if (ear->dev_gpu && params.warmup) {
++                const int64_t t_warm = ggml_time_us();
++                for (int c = 1; c < hp.window_chunks; c++) {
++                    if (!encode_window(ear.get(), mel.data(), (int64_t) hp.chunk_frames * c, true, rows)) {
++                        throw std::runtime_error("the encoder failed");
++                    }
++                }
++                llama_memory_t     mem = llama_get_memory(ear->thinker.get());
++                const llama_seq_id seq = 1;
++                const llama_pos    pos = stream_pos0(ear.get());
++                const float *      e   = ear->prompt_embeds.data() + (size_t) (hp.n_prefix + 1) * hp.t_n_embd;
++                std::vector<float> inp, out;
++                llama_memory_seq_cp(mem, 0, seq, -1, -1);
++                for (int n = 1; n <= 24; n++) {
++                    inp.insert(inp.end(), e, e + hp.t_n_embd);
++                    if (n > 9 && n % 4 != 0) {
++                        continue; // above 8 rows the kernels depend on the count only by its size class
++                    }
++                    const bool ok = thinker_decode(ear.get(), seq, pos, inp.data(), n, states) && adapter_run(ear.get(), states.data(), n, out);
++                    llama_memory_seq_rm(mem, seq, pos, -1);
++                    if (!ok) {
++                        throw std::runtime_error("the thinker layers failed");
++                    }
++                    out.clear();
++                }
++                llama_memory_seq_rm(mem, seq, -1, -1);
++                LOG_INF("%s: kernels of the device prepared in %.0f ms\n", __func__, (ggml_time_us() - t_warm) / 1e3);
++            }
++            ear->timings = {};
++        }
++    } catch (const std::exception & e) {
++        LOG_ERR("%s: %s: %s\n", __func__, params.path.c_str(), e.what());
++        return nullptr;
++    }
++
++    LOG_INF("%s: loaded %s (device: %s, experts: %s, adapter: %s)\n", __func__, params.path.c_str(),
++            ear->dev_gpu ? ggml_backend_dev_name(ear->dev_gpu) : "CPU",
++            ear->dev_gpu && !params.experts_cpu ? "device" : "RAM", ear->dev_gpu && !params.adapter_cpu ? "device" : "RAM");
++    return ear.release();
++}
++
++void common_ear_free(common_ear * ear) {
++    delete ear;
++}
++
++const common_ear_info & common_ear_get_info(const common_ear * ear) {
++    return ear->info;
++}
++
++common_ear_timings common_ear_get_timings(const common_ear * ear) {
++    return ear->timings;
++}
++
++int64_t common_ear_n_rows(const common_ear * ear, size_t n_samples) {
++    return rows_for_frames(ear, (int64_t) (n_samples / ear->hp.hop)) + 2;
++}
++
++common_ear_stream * common_ear_stream_init(common_ear * ear, bool live) {
++    auto * s = new common_ear_stream();
++    s->ear  = ear;
++    s->live = live;
++    s->rows = ear->row_start;
++    if (ear->params.keep_stages) {
++        s->stages.states = ear->state_start;
++    }
++    return s;
++}
++
++void common_ear_stream_free(common_ear_stream * stream) {
++    if (stream) {
++        stream_seq_release(stream);
++        delete stream;
++    }
++}
++
++bool common_ear_stream_ended(const common_ear_stream * stream) {
++    return stream->ended;
++}
++
++size_t common_ear_stream_n_samples(const common_ear_stream * stream) {
++    return stream->pcm.size();
++}
++
++int64_t common_ear_stream_n_rows(const common_ear_stream * stream) {
++    return (int64_t) (stream->rows.size() / stream->ear->hp.a_out);
++}
++
++const float * common_ear_stream_rows(const common_ear_stream * stream) {
++    return stream->rows.data();
++}
++
++const common_ear_stages * common_ear_stream_stages(const common_ear_stream * stream) {
++    return &stream->stages;
++}
++
++// frames whose samples are all there: frame k reads the samples up to k * hop + n_fft / 2
++static int64_t frames_complete(const common_ear * ear, size_t n_samples) {
++    const int64_t half = ear->hp.n_fft / 2;
++    return (int64_t) n_samples >= half ? ((int64_t) n_samples - half) / ear->hp.hop + 1 : 0;
++}
++
++static void stream_add_frames(common_ear_stream * s, int64_t upto, bool mirror_end) {
++    if (upto <= s->n_frames) {
++        return;
++    }
++    const int64_t t_start = ggml_time_us();
++    std::vector<float> f;
++    mel_frames(s->ear, s->pcm, s->n_frames, upto, mirror_end, f);
++    for (float v : f) {
++        s->mel_max = std::max(s->mel_max, v);
++    }
++    s->logmel.insert(s->logmel.end(), f.begin(), f.end());
++    s->n_frames = upto;
++    s->ear->timings.t_mel_ms += (ggml_time_us() - t_start) / 1e3;
++}
++
++bool common_ear_stream_push(common_ear_stream * stream, const float * samples, size_t n_samples) {
++    common_ear_stream * s = stream;
++    if (s->ended) {
++        LOG_ERR("%s: the sound is over\n", __func__);
++        return false;
++    }
++    s->pcm.insert(s->pcm.end(), samples, samples + n_samples);
++    if (!s->live) {
++        return true;
++    }
++    const int hop = s->ear->hp.hop_frames;
++    stream_add_frames(s, frames_complete(s->ear, s->pcm.size()), false);
++    while (s->t_done + hop <= s->n_frames) {
++        if (!stream_step(s, s->t_done + hop, false)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++bool common_ear_stream_end(common_ear_stream * stream) {
++    common_ear_stream * s   = stream;
++    common_ear *        ear = s->ear;
++    if (s->ended) {
++        return true;
++    }
++    const int     hop = ear->hp.hop_frames;
++    const int64_t end = (int64_t) (s->pcm.size() / ear->hp.hop);
++    stream_add_frames(s, end, true);
++
++    bool ok = true;
++    for (int64_t t = s->t_done + hop; ok && t < end; t += hop) {
++        ok = stream_step(s, t, false);
++    }
++    ok = ok && stream_step(s, end, true);
++
++    if (ear->params.keep_stages) {
++        s->stages.n_frames = s->n_frames;
++        s->stages.mel.resize((size_t) s->n_frames * ear->hp.n_mel);
++        std::vector<float> win;
++        stream_window(s, s->logmel, 0, s->n_frames, s->mel_max, win);
++        for (int64_t t = 0; t < s->n_frames; t++) {
++            for (int m = 0; m < ear->hp.n_mel; m++) {
++                s->stages.mel[(size_t) m * s->n_frames + t] = win[(size_t) t * ear->hp.n_mel + m];
++            }
++        }
++    }
++
++    // the rows are final: the thinker cache, the samples and the mel are not needed any more
++    stream_seq_release(s);
++    s->ended = true;
++    s->pcm.shrink_to_fit();
++    std::vector<float>().swap(s->logmel);
++    std::vector<float>().swap(s->last_r);
++    return ok;
++}
++
++bool common_ear_stream_read(common_ear_stream * stream, std::vector<float> & rows, int64_t * n_fixed) {
++    common_ear_stream * s   = stream;
++    common_ear *        ear = s->ear;
++    const auto &        hp  = ear->hp;
++
++    rows = s->rows;
++    if (n_fixed) {
++        *n_fixed = common_ear_stream_n_rows(s);
++    }
++    if (s->ended) {
++        return true;
++    }
++    if (!s->live) {
++        LOG_ERR("%s: a sound that is not live has rows only once it is over\n", __func__);
++        return false;
++    }
++
++    // the mel as if the sound ended now
++    const int64_t end = (int64_t) (s->pcm.size() / hp.hop);
++    std::vector<float> tail;
++    if (end > 0) {
++        std::vector<float> r;
++        int64_t            base = 0;
++        if (end == s->last_t && s->mel_max == s->last_max) {
++            r    = s->last_r;
++            base = s->last_base;
++        } else {
++            std::vector<float> logmel = s->logmel;
++            float              mel_max = s->mel_max;
++            if (end > s->n_frames) {
++                std::vector<float> f;
++                mel_frames(ear, s->pcm, s->n_frames, end, true, f);
++                for (float v : f) {
++                    mel_max = std::max(mel_max, v);
++                }
++                logmel.insert(logmel.end(), f.begin(), f.end());
++            }
++            if (!stream_step_encode(s, logmel, end, mel_max, true, r, base)) {
++                return false;
++            }
++        }
++        step_take(s, r, base, base + (int64_t) (r.size() / hp.t_n_embd), tail);
++    }
++
++    // the thinker reads the pending rows of the steps, then these rows and <|audio_end|>, and forgets the latter again
++    if (!stream_flush(s, false)) {
++        return false;
++    }
++    rows = s->rows;
++    if (n_fixed) {
++        *n_fixed = common_ear_stream_n_rows(s);
++    }
++    const float * e = ear->prompt_embeds.data() + (size_t) (hp.n_prefix + 1) * hp.t_n_embd;
++    tail.insert(tail.end(), e, e + hp.t_n_embd);
++    const int64_t n = (int64_t) (tail.size() / hp.t_n_embd);
++    if (!stream_seq_acquire(s)) {
++        return false;
++    }
++    const llama_pos    pos = stream_pos0(ear) + (llama_pos) s->n_thinker;
++    std::vector<float> states;
++    const bool         ok = thinker_decode(ear, s->seq, pos, tail.data(), n, states);
++    llama_memory_seq_rm(llama_get_memory(ear->thinker.get()), s->seq, pos, -1);
++    return ok && adapter_run(ear, states.data(), n, rows);
++}
++
++bool common_ear_encode(common_ear * ear, const float * samples, size_t n_samples, std::vector<float> & rows) {
++    common_ear_stream * s  = common_ear_stream_init(ear, false);
++    const bool          ok = common_ear_stream_push(s, samples, n_samples) && common_ear_stream_end(s);
++    if (ok) {
++        rows = std::move(s->rows);
++    }
++    common_ear_stream_free(s);
++    return ok;
++}
++
++float common_ear_pause_score(const common_ear * ear, const float * hidden) {
++    double acc = ear->turn_b;
++    for (size_t i = 0; i < ear->turn_w.size(); i++) {
++        acc += (double) hidden[i] * ear->turn_w[i];
++    }
++    return (float) (1.0 / (1.0 + std::exp(-acc)));
++}
+diff --git a/common/ear.h b/common/ear.h
+new file mode 100644
+index 000000000..3f38858ec
+--- /dev/null
++++ b/common/ear.h
+@@ -0,0 +1,105 @@
++#pragma once
++
++// Streaming speech input ("ear") for Qwen4-35B-A3B, from babybirdprd/Qwen4-35B-A3B-Streaming-Ear.
++//
++//   16 kHz mono PCM -> Whisper log-mel (128 bins) -> Qwen3-Omni audio encoder, run again every 320 ms over the
++//   last <= 8 s -> thinker layers 0..4 of Qwen3-Omni (a libllama qwen3moe model with a KV cache) -> adapter
++//
++// The result is one row of 8192 floats per ~80 ms of sound, between a row for <|audio_start|> and one for
++// <|audio_end|>. The rows replace the output of decoder layer 3 of Qwen4 over placeholder tokens, see
++// llama_set_layer_inject(). The pause detector reads the output of decoder layer 14 at the last row.
++
++#include "llama.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++struct common_ear_params {
++    std::string path;                 // the ear GGUF
++    std::string device;               // backend device (e.g. "Vulkan0"); empty: the first GPU, "none": CPU only
++    bool        experts_cpu = false;  // keep the experts of the thinker layers in RAM, the rest on the device
++    bool        adapter_cpu = false;  // keep the adapter in RAM
++    int32_t     n_threads   = 4;
++    int32_t     n_ctx       = 4096;   // rows that the thinker can keep, shared by the sounds that are open
++    int32_t     n_batch     = 256;    // rows per thinker pass
++    int32_t     n_streams   = 16;     // sounds that can be open at once
++    enum llama_flash_attn_type flash_attn = LLAMA_FLASH_ATTN_TYPE_AUTO;
++    bool        keep_stages = false;  // keep the intermediate results of each sound (tests)
++    bool        warmup      = true;   // on a GPU, run the passes of a live sound once at the load, so that no later step waits for a kernel
++};
++
++struct common_ear_info {
++    int32_t sample_rate  = 16000;
++    int32_t n_embd       = 0;  // width of a row (8192)
++    int32_t n_embd_pause = 0;  // width of the pause detector input (2048)
++    int32_t inject_layer = 0;  // the rows replace the output of this decoder layer of the LLM (3)
++    int32_t pause_layer  = 0;  // the pause detector reads the output of this decoder layer (14)
++    int32_t step_ms      = 0;  // a live sound is encoded every step_ms (320)
++    bool    has_gpu      = false;
++    size_t  n_bytes_dev  = 0;  // weights on the device (the thinker layers not counted)
++    size_t  n_bytes_host = 0;  // weights in RAM (the thinker layers not counted)
++};
++
++struct common_ear;
++struct common_ear_stream;
++
++// llama_backend_init() must have been called. Returns nullptr on error
++common_ear * common_ear_init(const common_ear_params & params);
++void         common_ear_free(common_ear * ear);
++
++const common_ear_info & common_ear_get_info(const common_ear * ear);
++
++// rows of a finished sound of n_samples, the two marker rows included
++int64_t common_ear_n_rows(const common_ear * ear, size_t n_samples);
++
++// One sound. live: the steps run as the samples arrive, and the mel is scaled by the loudest frame so far
++// (a whole clip is scaled by its loudest frame, as the reference does; see common_ear_encode)
++common_ear_stream * common_ear_stream_init(common_ear * ear, bool live = true);
++void                common_ear_stream_free(common_ear_stream * stream);
++
++// samples: 16 kHz mono in [-1, 1]. Runs the steps that became complete. false on error
++bool common_ear_stream_push(common_ear_stream * stream, const float * samples, size_t n_samples);
++
++// the sound is over: runs the last step and adds the <|audio_end|> row. false on error
++bool common_ear_stream_end(common_ear_stream * stream);
++
++bool   common_ear_stream_ended    (const common_ear_stream * stream);
++size_t common_ear_stream_n_samples(const common_ear_stream * stream);
++
++// the rows that will not change any more: <|audio_start|>, the sound up to the last step except the rows held back,
++// and <|audio_end|> once the sound is over. [n_rows, n_embd]
++int64_t       common_ear_stream_n_rows(const common_ear_stream * stream);
++const float * common_ear_stream_rows  (const common_ear_stream * stream);
++
++// the rows of the sound as if it ended now: the fixed rows above, the rows of what came after them, <|audio_end|>.
++// n_fixed receives the number of fixed rows; the others are replaced as the sound goes on. false on error
++bool common_ear_stream_read(common_ear_stream * stream, std::vector<float> & rows, int64_t * n_fixed);
++
++// a whole sound in one call
++bool common_ear_encode(common_ear * ear, const float * samples, size_t n_samples, std::vector<float> & rows);
++
++// chance in (0, 1) that the speaker is done. hidden [n_embd_pause]: the output of decoder layer `pause_layer` of the
++// LLM at the last row of the sound, mean over its residual streams (llama_get_embeddings_layer_inp, lid = pause_layer + 1)
++float common_ear_pause_score(const common_ear * ear, const float * hidden);
++
++// the intermediate results of a sound (params.keep_stages), for tests
++struct common_ear_stages {
++    int64_t            n_frames = 0;
++    std::vector<float> mel;      // [n_mel, n_frames], scaled with the loudest frame at the end of the sound
++    std::vector<float> enc_rows; // [n, 2048] encoder rows that were kept
++    std::vector<float> states;   // [n + 2, 2048] thinker states
++    double             t_enc_ms     = 0.0;
++    double             t_thinker_ms = 0.0;
++    double             t_adapter_ms = 0.0;
++    int32_t            n_enc_passes = 0;
++};
++const common_ear_stages * common_ear_stream_stages(const common_ear_stream * stream);
++
++// time of the passes since the ear was loaded (ms) and their count
++struct common_ear_timings {
++    double  t_mel_ms = 0.0, t_enc_ms = 0.0, t_thinker_ms = 0.0, t_adapter_ms = 0.0;
++    int64_t n_enc = 0, n_thinker = 0, n_adapter = 0;
++};
++common_ear_timings common_ear_get_timings(const common_ear * ear);
+-- 
+2.56.1
+

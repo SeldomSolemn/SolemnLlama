@@ -1,0 +1,430 @@
+From c8048399010a6caf24e534a1eca4098367f906f9 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:07:43 -0600
+Subject: [PATCH 1/6] llama : rows that take the place of a layer's output
+ (qwen4exp)
+
+llama_set_layer_inject() gives a context rows for token positions of a sequence. Whenever these positions are
+evaluated, the rows replace the output of one layer (all hyper-connection streams, 4 x n_embd numbers per token).
+The Qwen4 streaming ear uses this after layer 3. llama_model_n_embd_layer_inject() says how long a row is, 0 for a
+model that takes none.
+
+qwen3moe: the state after the last layer, before the final norm, can be read with
+llama_get_embeddings_layer_inp(ctx, n_layer). The thinker layers of the ear run as a qwen3moe model.
+---
+ src/llama-context.cpp   | 105 +++++++++++++++++++++++++++++++++++++++-
+ src/llama-context.h     |   9 ++++
+ src/llama-ext.h         |  13 +++++
+ src/llama-graph.cpp     |  51 +++++++++++++++++++
+ src/llama-graph.h       |  59 +++++++++++++++++++++-
+ src/models/qwen3moe.cpp |   4 ++
+ src/models/qwen4exp.cpp |   9 ++++
+ 7 files changed, 248 insertions(+), 2 deletions(-)
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 53b40d643..81c9a9a16 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1760,6 +1760,95 @@ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
+     }
+ }
+ 
++uint32_t llama_model_n_embd_layer_inject(const llama_model * model) {
++    // the hyper-connection residual is hc streams wide
++    if (model->arch == LLM_ARCH_QWEN4EXP) {
++        return model->hparams.n_embd * model->hparams.dsv4_hc_mult;
++    }
++    return 0;
++}
++
++bool llama_context::set_layer_inject(int32_t il, llama_seq_id seq_id, llama_pos pos0, const float * rows, int32_t n_rows) {
++    const int64_t n_embd = llama_model_n_embd_layer_inject(&model);
++    if (n_embd == 0) {
++        LLAMA_LOG_ERROR("%s: this model has no layer to inject rows into\n", __func__);
++        return false;
++    }
++    // the last layer may be narrowed to the output rows
++    if (il < 0 || il + 1 >= (int32_t) model.hparams.n_layer() || seq_id < 0 || pos0 < 0 || n_rows <= 0 || rows == nullptr) {
++        LLAMA_LOG_ERROR("%s: invalid argument (il = %d, seq_id = %d, pos0 = %d, n_rows = %d)\n", __func__, il, seq_id, pos0, n_rows);
++        return false;
++    }
++    if (layer_inject.il != il) {
++        if (!layer_inject.empty()) {
++            LLAMA_LOG_ERROR("%s: rows are already set for layer %d, clear them first\n", __func__, layer_inject.il);
++            return false;
++        }
++        layer_inject.il     = il;
++        layer_inject.n_embd = n_embd;
++
++        // reserve the graph with the injection, so that it does not grow the compute buffers later
++        sched_need_reserve = true;
++    }
++
++    // drop the spans that overlap the new one
++    auto & spans = layer_inject.spans[seq_id];
++    for (auto it = spans.begin(); it != spans.end();) {
++        const llama_pos a = it->second.pos0;
++        const llama_pos b = a + (llama_pos) (it->second.rows.size() / n_embd);
++        if (a < pos0 + n_rows && pos0 < b) {
++            it = spans.erase(it);
++        } else {
++            ++it;
++        }
++    }
++
++    auto & span = spans[pos0];
++    span.pos0 = pos0;
++    span.rows.assign(rows, rows + (size_t) n_rows * n_embd);
++
++    return true;
++}
++
++void llama_context::clear_layer_inject(llama_seq_id seq_id, llama_pos pos0) {
++    for (auto it_seq = layer_inject.spans.begin(); it_seq != layer_inject.spans.end();) {
++        if (seq_id >= 0 && it_seq->first != seq_id) {
++            ++it_seq;
++            continue;
++        }
++        auto & spans = it_seq->second;
++        for (auto it = spans.begin(); it != spans.end();) {
++            const llama_pos a = it->second.pos0;
++            const llama_pos b = a + (llama_pos) (it->second.rows.size() / layer_inject.n_embd);
++            if (pos0 <= a) {
++                it = spans.erase(it);
++            } else {
++                if (pos0 < b) {
++                    it->second.rows.resize((size_t) (pos0 - a) * layer_inject.n_embd);
++                }
++                ++it;
++            }
++        }
++        if (spans.empty()) {
++            it_seq = layer_inject.spans.erase(it_seq);
++        } else {
++            ++it_seq;
++        }
++    }
++}
++
++const llama_layer_inject * llama_context::layer_inject_for(const llama_ubatch & ubatch) const {
++    if (layer_inject.empty() || !ubatch.pos || !ubatch.seq_id) {
++        return nullptr;
++    }
++    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
++        if (layer_inject.find(ubatch.seq_id[i][0], ubatch.pos[i])) {
++            return &layer_inject;
++        }
++    }
++    return nullptr;
++}
++
+ bool llama_context::set_embeddings_layer_inp_attn(bool value) {
+     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
+ 
+@@ -3414,7 +3503,12 @@ ggml_cgraph * llama_context::graph_reserve(
+ 
+     auto * res = gf_res_reserve.get();
+ 
+-    const auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++    auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
++
++    // the largest graph is the one that injects rows
++    if (layer_inject.il >= 0) {
++        gparams.inject = &layer_inject;
++    }
+ 
+     res->reset();
+ 
+@@ -3476,6 +3570,7 @@ llm_graph_params llama_context::graph_params(
+         /*.mctx        =*/ mctx,
+         /*.cross       =*/ &cross,
+         /*.moe_cache   =*/ moe_cache.get(),
++        /*.inject      =*/ layer_inject_for(ubatch),
+         /*.layer_inp_dev =*/ layer_inp_dev,
+         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
+         /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
+@@ -5232,6 +5327,14 @@ bool llama_set_embeddings_layer_inp_attn(llama_context * ctx, bool value) {
+     return ctx->set_embeddings_layer_inp_attn(value);
+ }
+ 
++bool llama_set_layer_inject(llama_context * ctx, int32_t il, llama_seq_id seq_id, llama_pos pos0, const float * rows, int32_t n_rows) {
++    return ctx->set_layer_inject(il, seq_id, pos0, rows, n_rows);
++}
++
++void llama_clear_layer_inject(llama_context * ctx, llama_seq_id seq_id, llama_pos pos0) {
++    ctx->clear_layer_inject(seq_id, pos0);
++}
++
+ void llama_set_embeddings_layer_inp_dev(llama_context * ctx, bool value) {
+     ctx->set_embeddings_layer_inp_dev(value);
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3a6bb23ae..bfb162c96 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -129,6 +129,10 @@ struct llama_context {
+     void set_embeddings_layer_inp_dev(bool value);
+     bool set_embeddings_layer_inp_attn(bool value);
+ 
++    // see llama_set_layer_inject() / llama_clear_layer_inject()
++    bool set_layer_inject(int32_t il, llama_seq_id seq_id, llama_pos pos0, const float * rows, int32_t n_rows);
++    void clear_layer_inject(llama_seq_id seq_id, llama_pos pos0);
++
+     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
+     bool supports_embd_row() const;
+ 
+@@ -367,6 +371,11 @@ private:
+ 
+     llama_cross cross; // TODO: tmp for handling cross-attention - need something better probably
+ 
++    llama_layer_inject layer_inject; // il >= 0 once rows were set, the reserved graphs then have the injection
++
++    // layer_inject if the ubatch has positions with rows to inject, nullptr otherwise
++    const llama_layer_inject * layer_inject_for(const llama_ubatch & ubatch) const;
++
+     llama_memory_ptr memory;
+     llama_memory_params params_mem = {}; // kept to recreate the memory if auto flash attention resolves to disabled
+     llama_moe_cache_ptr moe_cache;
+diff --git a/src/llama-ext.h b/src/llama-ext.h
+index 84bb695a4..dea262fb9 100644
+--- a/src/llama-ext.h
++++ b/src/llama-ext.h
+@@ -52,6 +52,19 @@ LLAMA_API bool llama_uses_kv_rows(const struct llama_context * ctx);
+ // instead of the layer input. Returns false if the model has no such tap (only hyper-connection models do).
+ LLAMA_API bool llama_set_embeddings_layer_inp_attn(struct llama_context * ctx, bool value);
+ 
++// Width of the rows that llama_set_layer_inject() takes: the whole residual stream of a layer
++// (n_embd times the number of hyper-connection streams for qwen4exp). 0 if the model has no such tap.
++LLAMA_API uint32_t llama_model_n_embd_layer_inject(const struct llama_model * model);
++
++// Rows that replace the output of layer il at the positions pos0 .. pos0 + n_rows - 1 of a sequence, whenever these
++// positions are decoded: e.g. the rows of an audio adapter that was trained against that layer, over placeholder tokens.
++// The rows are copied and stay until llama_clear_layer_inject(); they follow no memory operation (seq_rm, seq_add, ...).
++// All rows of a context go to the same layer. Returns false on a bad argument or a model without the tap.
++LLAMA_API bool llama_set_layer_inject(struct llama_context * ctx, int32_t il, llama_seq_id seq_id, llama_pos pos0, const float * rows, int32_t n_rows);
++
++// Remove the rows at the positions >= pos0 of a sequence (seq_id < 0: of all sequences)
++LLAMA_API void llama_clear_layer_inject(struct llama_context * ctx, llama_seq_id seq_id, llama_pos pos0);
++
+ // Reserve a new compute graph. It is valid until the next call to llama_graph_reserve.
+ LLAMA_API struct ggml_cgraph * llama_graph_reserve(
+         struct llama_context * ctx,
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 21967fd74..3b8b53324 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -629,6 +629,31 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
+     return res;
+ }
+ 
++void llm_graph_input_layer_inject::set_input(const llama_ubatch * ubatch) {
++    if (!rows || !keep) {
++        return;
++    }
++
++    const int64_t n_embd   = rows->ne[0];
++    const int64_t n_tokens = ubatch->n_tokens;
++
++    GGML_ASSERT(n_embd == inject->n_embd && rows->ne[1] == n_tokens);
++
++    std::vector<float> data(n_embd * n_tokens, 0.0f);
++    std::vector<float> mask(n_tokens, 1.0f);
++
++    for (int64_t i = 0; i < n_tokens; ++i) {
++        const float * row = ubatch->pos && ubatch->seq_id ? inject->find(ubatch->seq_id[i][0], ubatch->pos[i]) : nullptr;
++        if (row) {
++            std::copy(row, row + n_embd, data.begin() + i * n_embd);
++            mask[i] = 0.0f;
++        }
++    }
++
++    ggml_backend_tensor_set(rows, data.data(), 0, ggml_nbytes(rows));
++    ggml_backend_tensor_set(keep, mask.data(), 0, ggml_nbytes(keep));
++}
++
+ void llm_graph_input_cross_embd::set_input(const llama_ubatch * ubatch) {
+     GGML_UNUSED(ubatch);
+ 
+@@ -1803,6 +1828,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+     mctx             (params.mctx),
+     cross            (params.cross),
+     moe_cache        (params.moe_cache),
++    inject           (params.inject),
+     hdmd             (model.hdmd.rot.empty() ? nullptr : &model.hdmd),
+     layer_inp_dev    (params.layer_inp_dev),
+     layer_inp_src    (params.layer_inp_src),
+@@ -3208,6 +3234,31 @@ ggml_tensor * llm_graph_context::build_inp_moe_ids(int64_t n_used, int64_t n_row
+     return ts.back();
+ }
+ 
++ggml_tensor * llm_graph_context::build_layer_inject(ggml_tensor * cur, int il) const {
++    if (!inject || inject->il != il) {
++        return cur;
++    }
++
++    GGML_ASSERT(cur->ne[0] == inject->n_embd && cur->ne[1] == n_tokens && cur->ne[2] == 1);
++
++    auto inp = std::make_unique<llm_graph_input_layer_inject>(inject);
++
++    inp->rows = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, cur->ne[0], n_tokens);
++    ggml_set_input(inp->rows);
++    ggml_set_name(inp->rows, "layer_inject_rows");
++
++    inp->keep = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
++    ggml_set_input(inp->keep);
++    ggml_set_name(inp->keep, "layer_inject_keep");
++
++    // keep is 1 or 0 and the rows of the kept tokens are 0, so both the kept and the replaced rows are exact
++    cur = ggml_add(ctx0, ggml_mul(ctx0, cur, inp->keep), inp->rows);
++
++    res->add_input(std::move(inp));
++
++    return cur;
++}
++
+ ggml_tensor * llm_graph_context::build_inp_cross_embd() const {
+     auto inp = std::make_unique<llm_graph_input_cross_embd>(cross);
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4b4ab839d..29fbe50c2 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -100,6 +100,40 @@ struct llama_cross {
+     std::vector<std::set<llama_seq_id>> seq_ids_enc;
+ };
+ 
++// rows that replace the output of one layer (its whole residual stream) at given positions of a sequence
++// e.g. the rows of an audio adapter that was trained against that layer (see llama_set_layer_inject)
++struct llama_layer_inject {
++    struct span {
++        llama_pos          pos0 = 0;
++        std::vector<float> rows; // [n_embd, n_rows]
++    };
++
++    int32_t il     = -1; // the rows replace the output of this layer
++    int64_t n_embd = 0;  // width of a row
++
++    std::map<llama_seq_id, std::map<llama_pos, span>> spans; // by first position
++
++    bool empty() const { return spans.empty(); }
++
++    // the row of a position, nullptr if the position keeps the output of the layer
++    const float * find(llama_seq_id seq_id, llama_pos pos) const {
++        const auto it_seq = spans.find(seq_id);
++        if (it_seq == spans.end()) {
++            return nullptr;
++        }
++        auto it = it_seq->second.upper_bound(pos);
++        if (it == it_seq->second.begin()) {
++            return nullptr;
++        }
++        --it;
++        const int64_t i = (int64_t) pos - it->second.pos0;
++        if (i < 0 || (i + 1) * n_embd > (int64_t) it->second.rows.size()) {
++            return nullptr;
++        }
++        return it->second.rows.data() + i * n_embd;
++    }
++};
++
+ struct llm_graph_params;
+ 
+ //
+@@ -375,6 +409,20 @@ public:
+     ggml_tensor * s_copy_rows; // I32 [n_rs] or [0]
+ };
+ 
++// see llama_layer_inject
++class llm_graph_input_layer_inject : public llm_graph_input_i {
++public:
++    llm_graph_input_layer_inject(const llama_layer_inject * inject) : inject(inject) {}
++    virtual ~llm_graph_input_layer_inject() = default;
++
++    void set_input(const llama_ubatch * ubatch) override;
++
++    ggml_tensor * rows = nullptr; // F32 [n_embd, n_batch], 0 for the tokens that keep the output of the layer
++    ggml_tensor * keep = nullptr; // F32 [1, n_batch], 1 for these tokens, 0 for the replaced ones
++
++    const llama_layer_inject * inject;
++};
++
+ class llm_graph_input_cross_embd : public llm_graph_input_i {
+ public:
+     llm_graph_input_cross_embd(
+@@ -905,6 +953,8 @@ struct llm_graph_params {
+     const llama_cross            * cross;
+     const llama_moe_cache        * moe_cache;
+ 
++    const llama_layer_inject * inject = nullptr; // set only when the ubatch has positions with rows to inject
++
+     ggml_tensor * layer_inp_dev = nullptr; // own layer input device buffer (write)
+     ggml_tensor * layer_inp_src = nullptr; // ctx_other's layer input device buffer (read)
+     ggml_tensor * h_nextn_dev   = nullptr; // own h_nextn device buffer (write)
+@@ -1011,7 +1061,8 @@ struct llm_graph_params {
+             gtype == other.gtype &&
+             cvec  == other.cvec  &&
+             loras == other.loras &&
+-            cross == other.cross;
++            cross == other.cross &&
++            inject == other.inject;
+     }
+ };
+ 
+@@ -1181,6 +1232,7 @@ struct llm_graph_context {
+     const llama_memory_context_i * mctx;
+     const llama_cross            * cross;
+     const llama_moe_cache        * moe_cache;
++    const llama_layer_inject     * inject;
+ 
+     const llama_hadamard * hdmd;
+ 
+@@ -1369,6 +1421,11 @@ struct llm_graph_context {
+     ggml_tensor * build_inp_moe_ids(int64_t n_used, int64_t n_rows) const;
+ 
+     ggml_tensor * build_inp_cross_embd() const;
++
++    // replace the rows of cur [n_embd, n_tokens], the output of layer il, by the rows to inject there (see llama_layer_inject)
++    // returns cur unchanged when the ubatch has none
++    ggml_tensor * build_layer_inject(ggml_tensor * cur, int il) const;
++
+     ggml_tensor * build_inp_pos_bucket_enc() const;
+     ggml_tensor * build_inp_pos_bucket_dec() const;
+     ggml_tensor * build_pos_bias(ggml_tensor * pos_bucket, ggml_tensor * attn_rel_b) const;
+diff --git a/src/models/qwen3moe.cpp b/src/models/qwen3moe.cpp
+index 53e230477..a414aeb86 100644
+--- a/src/models/qwen3moe.cpp
++++ b/src/models/qwen3moe.cpp
+@@ -150,6 +150,10 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+     }
+     cur = inpL;
+ 
++    // the output of the last layer, before the output norm (llama_set_embeddings_layer_inp with lid = n_layer)
++    // read by stacks that are a prefix of a larger model, e.g. the first thinker layers of an audio encoder
++    res->t_layer_inp[n_layer] = inpL;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index ca8144136..7d693bc5b 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -720,6 +720,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+ 
+         res_hc = build_cvec(res_hc, il);
+         cb(res_hc, "l_last", il);
++
++        // rows of an adapter that was trained against the output of this layer, e.g. audio (llama_set_layer_inject)
++        if (inject && inject->il == il) {
++            GGML_ASSERT(res_hc->ne[2] == n_tokens);
++            ggml_tensor * flat = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, n_tokens);
++            flat = build_layer_inject(flat, il);
++            res_hc = ggml_reshape_3d(ctx0, flat, n_embd, hc, n_tokens);
++            cb(res_hc, "l_inject", il);
++        }
+     }
+ 
+     // the MTP head reads the hc-wide residual, before the final mixer
+-- 
+2.56.1
+

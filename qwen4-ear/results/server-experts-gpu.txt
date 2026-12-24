@@ -1,0 +1,48 @@
+[ear-gpu] ready after 38 s; VRAM in use: 1331 MiB before, 15164 MiB ready (+13833)
+PASS  models list audio as an input  
+PASS  status: the ear is loaded after the start  {"loaded": true, "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf", "device": "Vulkan0", "experts": "device", "load_ms": 6604.533, "streams": 0, "streams_open": 0}
+PASS  input_audio: capital of France -> Paris  'The capital of France is **Paris**.' in 2122 ms
+PASS  audio_pause is in the reply  0.8720675110816956
+PASS  the same request again comes from the cache, with the same pause score  cache_n 50 of 54, pause 0.8720675110816956, 189 ms
+PASS  input_audio: the timer and printer command  "Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's up."
+PASS  pause detector: finished sentences score above cut ones  finished [0.872, 0.904, 0.833, 0.716, 0.876, 0.96], cut [0.007, 0.112]
+PASS  transcript of a 7.7 s clip  'I went to the market this morning and bought apples, bread, and a small jar of honey. Can you tell me what I bought and suggest a breakfast I could make with it?'
+PASS  streamed reply: audio_pause chunk before the first token, answer 56  pause chunk 0, first token chunk 2, first token after 117 ms, '7 times 8 is **56**.'
+PASS  two turns with two sounds  'The tallest mountain in the world is Mount Everest, which stands at approximately 8,848 meters (29,029 feet) above sea level. It is located in the Himalayas, on the border between Nepal and Tibet (China).' in 2024 ms
+PASS  a stream begins  {"id": "aud_345b1d77e6f6b104", "object": "audio.stream", "status": "open", "seconds": 0.0, "sample_rate": 16000, "format": "pcm16"}
+PASS  samples are added in 320 ms pieces  3.68 s, push median 13.2 ms, max 16.3 ms
+      pause while speaking (seconds heard, score, ms): [(0.96, 0.026401404291391373, 328), (1.92, 0.13238756358623505, 366), (2.88, 0.201645165681839, 405), (3.68, 0.9100797772407532, 455)]
+PASS  the stream ends  15.8 ms
+PASS  audio_stream part: the command is understood  first token 81 ms after the request, "Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's done."
+PASS  the ended stream is valid in a later turn  'Printer.'
+PASS  transcript of a 23.1 s sound  6 of 6 sentences found, 3655 ms, 'What is the capital of France? Set a timer for five minutes and remind me to check the printer. What is seven times eight? What is the tallest mountain in the w'
+PASS  a 23.1 s sound live  piece of 320 ms: median 28 ms, worst 31 ms with a full window; end 28 ms; first token 966 ms after the request (299 rows not seen before)
+PASS  a stream over 5 minutes is refused  400 {"error": {"code": 400, "message": "a stream may be 5 minutes long", "type": "invalid_request_error"
+PASS  the server keeps 16 streams  16 more begun, then (503, '{"error": {"code": 503, "message": "16 streams are open, end one first", "type": "unavailable_error"'); status says 16 streams
+PASS  an ended stream makes room for a new one  {"id": "aud_744596bb6dec6c24", "object": "audio.stream", "status": "open", "seconds": 0.0, "sample_r
+PASS  DELETE forgets a stream  {"id": "aud_88886b1a74cd1da6", "object": "audio.stream", "deleted": true}, streams 16 -> 15
+PASS  a forgotten stream is refused by name  400 {"error": {"code": 400, "message": "no such stream: aud_88886b1a74cd1da6", "type": "invalid_request_error"}}
+PASS  a body with an odd count of bytes is refused  400 {"error": {"code": 400, "message": "the body must hold whole 16-bit samples, its length is odd", "type": "inva; then 2 bytes: 6.25e-05 s
+PASS  audio_url with the sound in the request (data:)  'The capital of France is **Paris**.'
+PASS  audio_url with a http(s) address is refused without --ear-remote-audio  400 in 0 ms {"error": {"code": 400, "message": "this server does not fetch sounds from http(s) addresses: send the sound as input_au
+PASS  input_audio with a http(s) address is refused without --ear-remote-audio  400 in 0 ms {"error": {"code": 400, "message": "this server does not fetch sounds from http(s) addresses: send the sound as input_au
+PASS  audio_url with a file:// under --media-path  '7 times 8 is **56**.'
+PASS  a file:// that leaves --media-path is refused  400 {"error": {"code": 400, "message": "file path is not allowed: ../math.wav", "type": "invalid_request
+PASS  a slot with a sound is saved  {"id_slot": 0, "filename": "ear-test.bin", "n_saved": 77, "n_written": 293562248, "timings": {"save_ms": 114.028}}
+PASS  restored slot: the same request uses it, with the pause score that was read  restore {"id_slot": 0, "filename": "ear-test.bin", "n_restored": 77, "n_read": 293562248, cache_n 65 of 69, pause 0.8227018713951111, 'The capital of France is Paris.'
+PASS  restored slot: the sound is evaluated again from the request when the prompt before it changes  cache_n 13, 'The capital of France is Paris.'
+PASS  restored slot: the talk goes on with a second sound  cache_n 77, 'The tallest mountain in the world is Mount Everest, at about'
+PASS  restored slot: a stream that is gone gives a clear error, the sound itself is heard again  400 {"error": {"code": 400, "message": "no such stream: aud_d6bc35b89388d32a", "type": "invali; as a file: "Got it! I've set a timer for 5 minutes. I'll remin"
+PASS  an erased slot hears the sound again  'The capital of France is Paris.'
+PASS  audio_pause without a sound is refused  400 {"error": {"code": 400, "message": "audio_pause needs a user message that ends with a sound", "type": "invalid_request_e
+PASS  an unknown stream is refused  400 {"error": {"code": 400, "message": "no such stream: aud_nope", "type": "invalid_request_error"}}
+PASS  a file that is no sound is refused  400 {"error": {"code": 400, "message": "the sound is not an audio file that this server reads (wav, mp3, flac)", "type": "in
+PASS  unload  33 ms
+PASS  text chat goes on without the ear  '4'
+PASS  a sound it has heard before needs no ear  'The capital of France is **Paris**.'
+PASS  a new sound loads the ear again by itself  8595 ms with the load, "You bought apples, bread, and a small jar of honey.\n\nFor breakfast, I'd suggest "
+41 of 41 checks passed
+text speed:
+text short: prompt 34 tok at 133 tok/s, 87 tok at 44.2 tok/s, 2.25 s
+text long prompt: prompt 7385 tok at 707 tok/s, 158 tok at 45.4 tok/s, 13.93 s
+[ear-gpu] VRAM peak 15332 MiB (+14001 over the 1331 MiB in use before); command exit 0

@@ -1,0 +1,231 @@
+From 3d544b45293681ee5c33cf459874a369246f489b Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:00:25 -0600
+Subject: [PATCH 5/6] common : the ear keeps what the conv stem made of full
+ chunks
+
+A step of a sound runs the encoder over a window of up to 8 chunks, and the conv stem works on each chunk by
+itself. The encoder is now two graphs, the stem and the layers, and a sound keeps the stem output of its full
+chunks as long as the scale of the mel is the same. The rows are the same numbers as before.
+
+On the CPU (8 threads, a clip of 7.68 s) a piece of 320 ms takes 136 ms in the mean and 236 ms at worst (before:
+162 and 297 ms), and the end of a stream 240 ms (before: 324 ms). The layers over the window are the rest of the
+time.
+
+llama-ear prints the time of the stem and of the end of a live sound.
+---
+ common/ear.cpp    | 110 ++++++++++++++++++++++++++++++++++------------
+ common/ear.h      |   2 +
+ tools/ear/ear.cpp |   6 +--
+ 3 files changed, 88 insertions(+), 30 deletions(-)
+
+diff --git a/common/ear.cpp b/common/ear.cpp
+index 46b265008..1cfaaa932 100644
+--- a/common/ear.cpp
++++ b/common/ear.cpp
+@@ -159,6 +159,11 @@ struct common_ear_stream {
+     int64_t            last_t    = -1;
+     float              last_max  = 0.0f;
+ 
++    // The conv stem of the encoder works on each chunk by itself. A step runs the encoder over a window of up to 8
++    // chunks, so the sound keeps what the stem made of its full chunks, as long as the scale of the mel is the same
++    float                                 stem_max = 0.0f;
++    std::map<int64_t, std::vector<float>> stem; // chunk index in the sound -> [n_pos, d_model]
++
+     common_ear_stages stages;
+ };
+ 
+@@ -322,10 +327,8 @@ ggml_tensor * layer_norm(ggml_context * ctx, ggml_tensor * w, ggml_tensor * b, g
+     return ggml_add(ctx, ggml_mul(ctx, x, w), b);
+ }
+ 
+-// mel: [w, n_mel, 1, n_chunks], pos: [d_model, n_tok_all]; returns the rows [n_proj, n_out]
+-ggml_tensor * build_encoder(common_ear * ear, ggml_context * ctx, ggml_tensor * mel, ggml_tensor * pos, int64_t n_out) {
+-    const auto & hp = ear->hp;
+-
++// the conv stem. mel: [w, n_mel, 1, n_chunks]; returns [d_model, ow * n_chunks], the positions are not added yet
++ggml_tensor * build_stem(common_ear * ear, ggml_context * ctx, ggml_tensor * mel) {
+     ggml_tensor * x = mel;
+     for (int i = 0; i < 3; i++) {
+         x = ggml_conv_2d(ctx, ear->conv_w[i], x, 2, 2, 1, 1, 1, 1);
+@@ -335,15 +338,14 @@ ggml_tensor * build_encoder(common_ear * ear, ggml_context * ctx, ggml_tensor *
+     // [ow, oh, oc, n_chunks] -> [oh, oc, ow, n_chunks] -> [oh * oc, ow * n_chunks]: the feature index is c * oh + f
+     x = ggml_cont(ctx, ggml_permute(ctx, x, 2, 0, 1, 3));
+     x = ggml_reshape_2d(ctx, x, x->ne[0] * x->ne[1], x->ne[2] * x->ne[3]);
+-    x = ggml_mul_mat(ctx, ear->conv_out_w, x);
+-    x = ggml_add(ctx, x, pos);
++    return ggml_mul_mat(ctx, ear->conv_out_w, x);
++}
+ 
+-    // the rows of the padding of the last chunk are dropped
+-    if (n_out < x->ne[1]) {
+-        x = ggml_cont(ctx, ggml_view_2d(ctx, x, x->ne[0], n_out, x->nb[1], 0));
+-    }
++// the layers of the encoder. x: [d_model, n_tok], the output of the stem plus the positions; returns the rows [n_proj, n_tok]
++ggml_tensor * build_layers(common_ear * ear, ggml_context * ctx, ggml_tensor * x) {
++    const auto & hp = ear->hp;
+ 
+-    const int64_t n_tok  = n_out;
++    const int64_t n_tok  = x->ne[1];
+     const int64_t d_head = hp.d_model / hp.n_head;
+     const float   scale  = 1.0f / std::sqrt((float) d_head);
+ 
+@@ -413,40 +415,82 @@ int64_t rows_for_frames(const common_ear * ear, int64_t n_frames) {
+ 
+ // mel: [n_frames, n_mel] scaled. pad: the last chunk is padded with zeros to a full one (what the reference does when
+ // the pass holds a full chunk, which only the last step of a sound shorter than one chunk does not)
+-bool encode_window(common_ear * ear, const float * mel, int64_t n_frames, bool pad, std::vector<float> & rows) {
++// stem: what the conv stem made of full chunks before (chunk index -> rows), or null. The first chunk of mel has the
++// index chunk0 there, and the first n_keep frames of mel are final, so their full chunks can be kept
++bool encode_window(common_ear * ear, const float * mel, int64_t n_frames, bool pad, std::vector<float> & rows,
++        std::map<int64_t, std::vector<float>> * stem = nullptr, int64_t chunk0 = 0, int64_t n_keep = 0) {
+     const auto &  hp       = ear->hp;
+     const int64_t chunk    = hp.chunk_frames;
+     const int64_t n_chunks = (n_frames + chunk - 1) / chunk;
+     const int64_t w        = pad ? chunk : n_frames;
+     const int64_t n_pos    = conv_len(w);
+     const int64_t n_out    = rows_for_frames(ear, n_frames);
++    const size_t  n_row    = (size_t) n_pos * hp.d_model;
+ 
+     GGML_ASSERT(n_frames > 0 && (pad || n_chunks == 1));
+ 
+     const int64_t t_start = ggml_time_us();
+ 
+-    std::vector<float> inp((size_t) w * hp.n_mel * n_chunks, 0.0f);
+-    for (int64_t t = 0; t < n_frames; t++) {
+-        const int64_t c = t / chunk, tc = t % chunk;
+-        for (int m = 0; m < hp.n_mel; m++) {
+-            inp[(size_t) ((c * hp.n_mel + m) * w + tc)] = mel[t * hp.n_mel + m];
++    // the stem, for the chunks that are not known
++    std::vector<int64_t> todo;
++    for (int64_t c = 0; c < n_chunks; c++) {
++        if (!stem || stem->find(chunk0 + c) == stem->end()) {
++            todo.push_back(c);
++        }
++    }
++    std::vector<float> made(todo.size() * n_row);
++    if (!todo.empty()) {
++        std::vector<float> inp((size_t) w * hp.n_mel * todo.size(), 0.0f);
++        for (size_t i = 0; i < todo.size(); i++) {
++            const int64_t t0 = todo[i] * chunk;
++            for (int64_t t = t0; t < std::min(n_frames, t0 + chunk); t++) {
++                for (int m = 0; m < hp.n_mel; m++) {
++                    inp[(size_t) (((int64_t) i * hp.n_mel + m) * w + (t - t0))] = mel[t * hp.n_mel + m];
++                }
++            }
++        }
++        ear_graph     g     = graph_new(ear);
++        ggml_tensor * t_mel = ggml_new_tensor_4d(g.ctx.get(), GGML_TYPE_F32, w, hp.n_mel, 1, (int64_t) todo.size());
++        ggml_set_input(t_mel);
++        ggml_tensor * out = build_stem(ear, g.ctx.get(), t_mel);
++        ggml_set_output(out);
++        GGML_ASSERT(ggml_nelements(out) == (int64_t) made.size());
++        if (!graph_compute(ear, g, out, { { t_mel, &inp } }, made.data())) {
++            return false;
+         }
++        ear->timings.n_stem += (int64_t) todo.size();
+     }
+-    std::vector<float> pos((size_t) hp.d_model * n_pos * n_chunks);
++    ear->timings.t_stem_ms += (ggml_time_us() - t_start) / 1e3;
++
++    // the rows of all chunks with their positions, each chunk counts from 0. The rows of the padding of the last chunk are dropped
++    std::vector<float> x((size_t) n_out * hp.d_model);
++    size_t i_made = 0;
+     for (int64_t c = 0; c < n_chunks; c++) {
+-        std::copy(ear->pos_emb.begin(), ear->pos_emb.begin() + n_pos * hp.d_model, pos.begin() + c * n_pos * hp.d_model);
++        const float * src = nullptr;
++        if (i_made < todo.size() && todo[i_made] == c) {
++            src = made.data() + i_made * n_row;
++            if (stem && pad && (c + 1) * chunk <= n_keep) {
++                (*stem)[chunk0 + c].assign(src, src + n_row);
++            }
++            i_made++;
++        } else {
++            src = stem->at(chunk0 + c).data();
++        }
++        const size_t n = (size_t) std::min(n_pos, n_out - c * n_pos) * hp.d_model;
++        float *      dst = x.data() + (size_t) c * n_row;
++        for (size_t k = 0; k < n; k++) {
++            dst[k] = src[k] + ear->pos_emb[k];
++        }
+     }
+ 
+-    ear_graph g = graph_new(ear);
+-    ggml_tensor * t_mel = ggml_new_tensor_4d(g.ctx.get(), GGML_TYPE_F32, w, hp.n_mel, 1, n_chunks);
+-    ggml_tensor * t_pos = ggml_new_tensor_2d(g.ctx.get(), GGML_TYPE_F32, hp.d_model, n_pos * n_chunks);
+-    ggml_set_input(t_mel);
+-    ggml_set_input(t_pos);
+-    ggml_tensor * out = build_encoder(ear, g.ctx.get(), t_mel, t_pos, n_out);
++    ear_graph     g   = graph_new(ear);
++    ggml_tensor * t_x = ggml_new_tensor_2d(g.ctx.get(), GGML_TYPE_F32, hp.d_model, n_out);
++    ggml_set_input(t_x);
++    ggml_tensor * out = build_layers(ear, g.ctx.get(), t_x);
+     ggml_set_output(out);
+ 
+     rows.resize((size_t) n_out * hp.n_proj);
+-    const bool ok = graph_compute(ear, g, out, { { t_mel, &inp }, { t_pos, &pos } }, rows.data());
++    const bool ok = graph_compute(ear, g, out, { { t_x, &x } }, rows.data());
+ 
+     ear->timings.t_enc_ms += (ggml_time_us() - t_start) / 1e3;
+     ear->timings.n_enc++;
+@@ -817,7 +861,18 @@ bool stream_step_encode(common_ear_stream * s, const std::vector<float> & logmel
+     base = a / ear->hp.chunk_frames * conv_len(ear->hp.chunk_frames);
+     // only the last step of a sound shorter than one chunk runs without a full chunk in its pass
+     const bool pad = !(final && t < ear->hp.chunk_frames);
+-    return encode_window(ear, win.data(), t - a, pad, r);
++
++    // the full chunks that the stem has seen with this scale of the mel are not run again. Frames past the ones of
++    // the sound itself (a read of a sound that goes on) are not final
++    if (s->stem_max != mel_max) {
++        if (&logmel != &s->logmel) {
++            return encode_window(ear, win.data(), t - a, pad, r); // a read with a scale of its own, the sound keeps its chunks
++        }
++        s->stem.clear();
++        s->stem_max = mel_max;
++    }
++    s->stem.erase(s->stem.begin(), s->stem.lower_bound(a / ear->hp.chunk_frames));
++    return encode_window(ear, win.data(), t - a, pad, r, &s->stem, a / ear->hp.chunk_frames, std::min(t, s->n_frames) - a);
+ }
+ 
+ // appends the rows [n_kept, upto) of a step to dst
+@@ -1234,6 +1289,7 @@ bool common_ear_stream_end(common_ear_stream * stream) {
+     s->pcm.shrink_to_fit();
+     std::vector<float>().swap(s->logmel);
+     std::vector<float>().swap(s->last_r);
++    s->stem.clear();
+     return ok;
+ }
+ 
+diff --git a/common/ear.h b/common/ear.h
+index 3f38858ec..8a7bd6fc9 100644
+--- a/common/ear.h
++++ b/common/ear.h
+@@ -100,6 +100,8 @@ const common_ear_stages * common_ear_stream_stages(const common_ear_stream * str
+ // time of the passes since the ear was loaded (ms) and their count
+ struct common_ear_timings {
+     double  t_mel_ms = 0.0, t_enc_ms = 0.0, t_thinker_ms = 0.0, t_adapter_ms = 0.0;
++    double  t_stem_ms = 0.0; // the part of t_enc_ms that the conv stem took
+     int64_t n_enc = 0, n_thinker = 0, n_adapter = 0;
++    int64_t n_stem = 0;      // chunks that the conv stem ran on
+ };
+ common_ear_timings common_ear_get_timings(const common_ear * ear);
+diff --git a/tools/ear/ear.cpp b/tools/ear/ear.cpp
+index 13d0d250e..6d56c7acd 100644
+--- a/tools/ear/ear.cpp
++++ b/tools/ear/ear.cpp
+@@ -585,9 +585,9 @@ int main(int argc, char ** argv) {
+             stages = *common_ear_stream_stages(s);
+             common_ear_stream_free(s);
+             const auto tm1 = common_ear_get_timings(ear);
+-            printf("%s: %.2f s of sound -> %zu rows in %.1f ms (mel %.1f, encoder %.1f in %d passes, thinker %.1f, adapter %.1f)\n", name.c_str(), secs,
+-                   rows.size() / info.n_embd, t_ms, tm1.t_mel_ms - tm0.t_mel_ms, tm1.t_enc_ms - tm0.t_enc_ms, (int) (tm1.n_enc - tm0.n_enc),
+-                   tm1.t_thinker_ms - tm0.t_thinker_ms, tm1.t_adapter_ms - tm0.t_adapter_ms);
++            printf("%s: %.2f s of sound -> %zu rows in %.1f ms (mel %.1f, encoder %.1f in %d passes, of that the stem %.1f for %d chunks, thinker %.1f, adapter %.1f)\n",
++                   name.c_str(), secs, rows.size() / info.n_embd, t_ms, tm1.t_mel_ms - tm0.t_mel_ms, tm1.t_enc_ms - tm0.t_enc_ms, (int) (tm1.n_enc - tm0.n_enc),
++                   tm1.t_stem_ms - tm0.t_stem_ms, (int) (tm1.n_stem - tm0.n_stem), tm1.t_thinker_ms - tm0.t_thinker_ms, tm1.t_adapter_ms - tm0.t_adapter_ms);
+         }
+         const int64_t n_rows = (int64_t) (rows.size() / info.n_embd);
+         printf("%s: mean L2 of the rows %.4f, of the thinker states %.4f\n", name.c_str(), mean_norm(rows.data(), n_rows, info.n_embd),
+-- 
+2.56.1
+
