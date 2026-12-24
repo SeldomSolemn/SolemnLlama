@@ -1,4 +1,4 @@
-From 598b4975a39264faf05bcddf58bd408156164727 Mon Sep 17 00:00:00 2001
+From 628571fd3e05f46b266622c2b6f81ff68dd1d4d6 Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:07:43 -0600
 Subject: [PATCH 3/6] ear : llama-ear, a tool that runs and checks the ear

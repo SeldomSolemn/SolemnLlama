@@ -1,4 +1,4 @@
-From 977cb8484f0c2c003a0bf8f83e3f7aecbc342c0b Mon Sep 17 00:00:00 2001
+From d6534c583641c906f2e6fe34f192c4665949e1d5 Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:07:43 -0600
 Subject: [PATCH 4/6] server : speech for Qwen4 with --ear (sounds in messages,

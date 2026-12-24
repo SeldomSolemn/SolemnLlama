@@ -1,0 +1,97 @@
+{
+ "ear": {
+  "loaded": true,
+  "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf",
+  "device": "Vulkan0",
+  "experts": "RAM",
+  "load_ms": 8673.804,
+  "streams": 0,
+  "streams_open": 0
+ },
+ "start_check_prompt_tps": 1254,
+ "text": {
+  "prose without thinking": {
+   "prompt_n": 56,
+   "prompt_tps": 66,
+   "n": 176,
+   "tps": 77.1,
+   "draft_n": 273,
+   "draft_accepted": 85,
+   "seconds": 3.18
+  },
+  "code with thinking": {
+   "prompt_n": 59,
+   "prompt_tps": 179,
+   "n": 384,
+   "tps": 125.7,
+   "draft_n": 393,
+   "draft_accepted": 254,
+   "seconds": 3.41
+  },
+  "prose again, after the voice turns": {
+   "prompt_n": 57,
+   "prompt_tps": 172,
+   "n": 192,
+   "tps": 77.9,
+   "draft_n": 312,
+   "draft_accepted": 88,
+   "seconds": 2.82
+  }
+ },
+ "voice": {
+  "question as a file": {
+   "ms": 957,
+   "pause": 0.8287978768348694,
+   "reply": "The capital of France is Paris.",
+   "ok": true
+  },
+  "command": {
+   "seconds": 3.68,
+   "push_mean_ms": 29.0,
+   "push_worst_ms": 40.7,
+   "end_ms": 40.0,
+   "end_to_first_token_ms": 358,
+   "pause": 0.9095500707626343,
+   "reply_tps": 147.9,
+   "reply": "Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's done.",
+   "ok": true
+  },
+  "market": {
+   "seconds": 7.68,
+   "push_mean_ms": 36.5,
+   "push_worst_ms": 51.5,
+   "end_ms": 57.4,
+   "end_to_first_token_ms": 403,
+   "pause": 0.9342734813690186,
+   "reply_tps": 96.4,
+   "reply": "You bought apples, bread, and a small jar of honey.\n\nHere's a quick breakfast idea: **Honey-glazed apple toast**. Slice the bread, toast it, top with thin apple slices, and drizzle honey over it. You can also sprinkle cinnamon if you have it.\n\nAnother option: **Apple slices with honey dip** \u2014 simple, fresh, and quick.\n\nEnjoy",
+   "ok": true
+  },
+  "math": {
+   "seconds": 2.08,
+   "push_mean_ms": 22.1,
+   "push_worst_ms": 28.9,
+   "end_ms": 38.3,
+   "end_to_first_token_ms": 315,
+   "pause": 0.6773939728736877,
+   "reply_tps": 139.2,
+   "reply": "Seven times eight is 56.",
+   "ok": true
+  }
+ },
+ "sleep": {
+  "was_asleep": true,
+  "wake_ms": 10205,
+  "reply": "Seven times eight is fifty-six.",
+  "ok": true,
+  "ear_after": {
+   "loaded": true,
+   "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf",
+   "device": "Vulkan0",
+   "experts": "RAM",
+   "load_ms": 4776.722,
+   "streams": 0,
+   "streams_open": 0
+  }
+ }
+}

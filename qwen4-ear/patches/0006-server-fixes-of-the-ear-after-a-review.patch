@@ -1,4 +1,4 @@
-From a6a76c245844a8e0a97a25032bdd7737c76253d1 Mon Sep 17 00:00:00 2001
+From c21e2ebf137c3373ff448f5758f10e7f2e515426 Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 00:00:25 -0600
 Subject: [PATCH 6/6] server : fixes of the ear after a review
@@ -24,10 +24,10 @@ Subject: [PATCH 6/6] server : fixes of the ear after a review
  10 files changed, 102 insertions(+), 17 deletions(-)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 46bc8fdef..aa32867e0 100644
+index 42d64922b..30d0a285c 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -2714,6 +2714,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2717,6 +2717,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.ear.pause = false;
          }
      ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_NO_EAR_PAUSE"));

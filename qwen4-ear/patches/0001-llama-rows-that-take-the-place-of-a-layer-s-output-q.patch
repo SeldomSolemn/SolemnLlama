@@ -1,4 +1,4 @@
-From c8048399010a6caf24e534a1eca4098367f906f9 Mon Sep 17 00:00:00 2001
+From 6c18257730f09fb3c728ced482eaeafd4d1d37ae Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:07:43 -0600
 Subject: [PATCH 1/6] llama : rows that take the place of a layer's output
@@ -210,7 +210,7 @@ index 84bb695a4..dea262fb9 100644
  LLAMA_API struct ggml_cgraph * llama_graph_reserve(
          struct llama_context * ctx,
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 21967fd74..3b8b53324 100644
+index e30eada26..31d8d9479 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -629,6 +629,31 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -245,7 +245,7 @@ index 21967fd74..3b8b53324 100644
  void llm_graph_input_cross_embd::set_input(const llama_ubatch * ubatch) {
      GGML_UNUSED(ubatch);
  
-@@ -1803,6 +1828,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+@@ -1813,6 +1838,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
      mctx             (params.mctx),
      cross            (params.cross),
      moe_cache        (params.moe_cache),
@@ -253,7 +253,7 @@ index 21967fd74..3b8b53324 100644
      hdmd             (model.hdmd.rot.empty() ? nullptr : &model.hdmd),
      layer_inp_dev    (params.layer_inp_dev),
      layer_inp_src    (params.layer_inp_src),
-@@ -3208,6 +3234,31 @@ ggml_tensor * llm_graph_context::build_inp_moe_ids(int64_t n_used, int64_t n_row
+@@ -3218,6 +3244,31 @@ ggml_tensor * llm_graph_context::build_inp_moe_ids(int64_t n_used, int64_t n_row
      return ts.back();
  }
  
@@ -286,7 +286,7 @@ index 21967fd74..3b8b53324 100644
      auto inp = std::make_unique<llm_graph_input_cross_embd>(cross);
  
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 4b4ab839d..29fbe50c2 100644
+index 77b764189..457513109 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -100,6 +100,40 @@ struct llama_cross {
@@ -351,7 +351,7 @@ index 4b4ab839d..29fbe50c2 100644
  class llm_graph_input_cross_embd : public llm_graph_input_i {
  public:
      llm_graph_input_cross_embd(
-@@ -905,6 +953,8 @@ struct llm_graph_params {
+@@ -909,6 +957,8 @@ struct llm_graph_params {
      const llama_cross            * cross;
      const llama_moe_cache        * moe_cache;
  
@@ -360,7 +360,7 @@ index 4b4ab839d..29fbe50c2 100644
      ggml_tensor * layer_inp_dev = nullptr; // own layer input device buffer (write)
      ggml_tensor * layer_inp_src = nullptr; // ctx_other's layer input device buffer (read)
      ggml_tensor * h_nextn_dev   = nullptr; // own h_nextn device buffer (write)
-@@ -1011,7 +1061,8 @@ struct llm_graph_params {
+@@ -1015,7 +1065,8 @@ struct llm_graph_params {
              gtype == other.gtype &&
              cvec  == other.cvec  &&
              loras == other.loras &&
@@ -370,7 +370,7 @@ index 4b4ab839d..29fbe50c2 100644
      }
  };
  
-@@ -1181,6 +1232,7 @@ struct llm_graph_context {
+@@ -1185,6 +1236,7 @@ struct llm_graph_context {
      const llama_memory_context_i * mctx;
      const llama_cross            * cross;
      const llama_moe_cache        * moe_cache;
@@ -378,7 +378,7 @@ index 4b4ab839d..29fbe50c2 100644
  
      const llama_hadamard * hdmd;
  
-@@ -1369,6 +1421,11 @@ struct llm_graph_context {
+@@ -1373,6 +1425,11 @@ struct llm_graph_context {
      ggml_tensor * build_inp_moe_ids(int64_t n_used, int64_t n_rows) const;
  
      ggml_tensor * build_inp_cross_embd() const;
@@ -406,7 +406,7 @@ index 53e230477..a414aeb86 100644
              model.output_norm, NULL,
              LLM_NORM_RMS, -1);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index ca8144136..7d693bc5b 100644
+index 0df6dd76b..2327a852d 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -720,6 +720,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :

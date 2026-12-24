@@ -1,0 +1,15 @@
+[probe-q3_kv-win-] ready after 13 s; VRAM in use: 781 MiB before, 14940 MiB ready (+14159)
+as a file, one request
+    first token: 'Got' 0.431, 'I' 0.370, 'Setting' 0.082, 'Timer' 0.035, 'Okay' 0.017
+    reply: "Got it! I've set a 5-minute timer. I'll remind you to check the printer when it's done."
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+pause scores while the stream came in: [0.029, 0.126, 0.228, 0.908]
+as a live stream, asked about while it came in
+    first token: 'I' 0.399, 'Got' 0.388, 'Setting' 0.086, 'Timer' 0.044, 'Okay' 0.018
+    reply: "I've set a 5-minute timer to remind you to check the printer. I'll let you know when it's up!"
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+the same stream, evaluated again in one request
+    first token: 'I' 0.399, 'Got' 0.388, 'Setting' 0.086, 'Timer' 0.044, 'Okay' 0.018
+    reply: "I've set a 5-minute timer. I'll remind you to check the printer when it's done."
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+[probe-q3_kv-win-] VRAM peak 15001 MiB (+14220 over the 781 MiB in use before); command exit 0

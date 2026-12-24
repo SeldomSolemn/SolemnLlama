@@ -1,0 +1,15 @@
+[probe-q3_kv-win0] ready after 15 s; VRAM in use: 777 MiB before, 14929 MiB ready (+14152)
+as a file, one request
+    first token: 'Got' 0.399, 'I' 0.390, 'Setting' 0.080, 'Timer' 0.054, 'Okay' 0.014
+    reply: "Got it! I've set a 5-minute timer to remind you to check the printer. I'll let you know when it's up!"
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+pause scores while the stream came in: [0.026, 0.106, 0.239, 0.893]
+as a live stream, asked about while it came in
+    first token: 'I' 0.433, 'Got' 0.354, 'Setting' 0.108, 'Timer' 0.033, 'Okay' 0.013
+    reply: "I don't have a built-in timer or alarm function, but you can set a 5-minute timer on your phone or smart speaker. Want me to suggest how?"
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+the same stream, evaluated again in one request
+    first token: 'I' 0.433, 'Got' 0.354, 'Setting' 0.108, 'Timer' 0.033, 'Okay' 0.013
+    reply: 'I don\'t have a built-in timer or alarm function, but you can easily set one on your phone. Just say "Hey Siri, set a timer for 5 minutes" or "Hey Google'
+    heard: 'Set a timer for 5 minutes and remind me to check the printer.'
+[probe-q3_kv-win0] VRAM peak 14991 MiB (+14214 over the 777 MiB in use before); command exit 0

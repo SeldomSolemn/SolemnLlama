@@ -1,0 +1,82 @@
+{
+ "ear": {
+  "loaded": true,
+  "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf",
+  "device": "Vulkan0",
+  "experts": "RAM",
+  "load_ms": 10535.626,
+  "streams": 0,
+  "streams_open": 0
+ },
+ "start_check_prompt_tps": 1170,
+ "text": {
+  "prose without thinking": {
+   "prompt_n": 56,
+   "prompt_tps": 75,
+   "n": 197,
+   "tps": 72.6,
+   "draft_n": 324,
+   "draft_accepted": 90,
+   "seconds": 3.5
+  },
+  "code with thinking": {
+   "prompt_n": 60,
+   "prompt_tps": 167,
+   "n": 500,
+   "tps": 119.5,
+   "draft_n": 498,
+   "draft_accepted": 352,
+   "seconds": 4.57
+  },
+  "prose again, after the voice turns": {
+   "prompt_n": 57,
+   "prompt_tps": 160,
+   "n": 181,
+   "tps": 78.5,
+   "draft_n": 279,
+   "draft_accepted": 87,
+   "seconds": 2.68
+  }
+ },
+ "voice": {
+  "question as a file": {
+   "ms": 973,
+   "pause": 0.8179157972335815,
+   "reply": "The capital of France is Paris.",
+   "ok": true
+  },
+  "command": {
+   "seconds": 3.68,
+   "push_mean_ms": 32.7,
+   "push_worst_ms": 76.7,
+   "end_ms": 40.9,
+   "end_to_first_token_ms": 354,
+   "pause": 0.9058525562286377,
+   "reply_tps": 91.3,
+   "reply": "Got it! I've set a timer for 5 minutes to remind you to check the printer. I'll let you know when it's up!",
+   "ok": true
+  },
+  "market": {
+   "seconds": 7.68,
+   "push_mean_ms": 37.6,
+   "push_worst_ms": 52.7,
+   "end_ms": 55.5,
+   "end_to_first_token_ms": 405,
+   "pause": 0.9323163032531738,
+   "reply_tps": 96.2,
+   "reply": "You bought apples, bread, and a small jar of honey.\n\nFor breakfast, I'd suggest a simple honey-glazed apple toast:\n\n1. Toast the bread until golden.\n2. Thinly slice the apples.\n3. Spread honey on the toast, top with apple slices.\n\nYou could also make a quick warm apple compote \u2014 saut\u00e9 the apples in a pan until",
+   "ok": true
+  },
+  "math": {
+   "seconds": 2.08,
+   "push_mean_ms": 23.1,
+   "push_worst_ms": 31.6,
+   "end_ms": 37.6,
+   "end_to_first_token_ms": 317,
+   "pause": 0.6620644927024841,
+   "reply_tps": 81.9,
+   "reply": "Seven times eight is fifty-six.",
+   "ok": true
+  }
+ }
+}

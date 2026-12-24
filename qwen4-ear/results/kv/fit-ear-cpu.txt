@@ -1,0 +1,14 @@
+[fit-ear-cpu] 15541 MiB of VRAM free; everyday with this ear asks for 15039 (-ub 512) -> 0 expert layers in RAM
+[fit-ear-cpu] ready after 12 s; VRAM in use: 762 MiB before, 15713 MiB ready (+14951)
+ear: {"loaded": true, "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf", "device": "CPU", "experts": "RAM", "load_ms": 2731.827, "streams": 0, "streams_open": 0}
+start check: prompt speed 1765 tok/s (OK)
+text, prose without thinking: 173 tokens at 98.7 tok/s (prompt 56 at 142 tok/s; drafted 246, accepted 90)
+text, code with thinking: 500 tokens at 140.4 tok/s (prompt 60 at 208 tok/s; drafted 495, accepted 353)
+voice, question as a file: 1027 ms, pause 0.8044962286949158, OK 'The capital of France is Paris.'
+voice, command (3.68 s, live): piece of 320 ms mean 89.7 ms, worst 129.5 ms; end 134.0 ms; first token 424 ms after the last sample; pause 0.906; OK "Got it! I've set a timer for 5 minutes to remind you to check the printer. I'll let you know when it's up!"
+voice, market (7.68 s, live): piece of 320 ms mean 132.7 ms, worst 221.2 ms; end 239.5 ms; first token 575 ms after the last sample; pause 0.937; OK "You bought apples, bread, and a small jar of honey.\n\nFor breakfast, I'd suggest a simple honey-drizzled apple "
+voice, math (2.08 s, live): piece of 320 ms mean 61.7 ms, worst 87.8 ms; end 97.1 ms; first token 354 ms after the last sample; pause 0.655; OK 'Seven times eight is 56.'
+text, prose again, after the voice turns: 188 tokens at 88.3 tok/s (prompt 57 at 197 tok/s; drafted 303, accepted 88)
+voice turns as expected
+[fit-ear-cpu] VRAM peak 15810 MiB (+15048 over the 762 MiB in use before); command exit 0
+[fit-ear-cpu] expert layers in RAM: 0; exit 0

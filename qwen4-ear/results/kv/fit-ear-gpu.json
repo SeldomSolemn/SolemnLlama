@@ -1,0 +1,82 @@
+{
+ "ear": {
+  "loaded": true,
+  "file": "/mnt/ssd/llm/qwen4-ear/qwen4-ear-v2-Q4_K-encQ8.gguf",
+  "device": "Vulkan0",
+  "experts": "device",
+  "load_ms": 9450.754,
+  "streams": 0,
+  "streams_open": 0
+ },
+ "start_check_prompt_tps": 873,
+ "text": {
+  "prose without thinking": {
+   "prompt_n": 56,
+   "prompt_tps": 58,
+   "n": 205,
+   "tps": 59.5,
+   "draft_n": 306,
+   "draft_accepted": 103,
+   "seconds": 4.42
+  },
+  "code with thinking": {
+   "prompt_n": 60,
+   "prompt_tps": 120,
+   "n": 500,
+   "tps": 84.2,
+   "draft_n": 571,
+   "draft_accepted": 347,
+   "seconds": 6.45
+  },
+  "prose again, after the voice turns": {
+   "prompt_n": 57,
+   "prompt_tps": 119,
+   "n": 177,
+   "tps": 54.6,
+   "draft_n": 291,
+   "draft_accepted": 81,
+   "seconds": 3.74
+  }
+ },
+ "voice": {
+  "question as a file": {
+   "ms": 1061,
+   "pause": 0.8219240307807922,
+   "reply": "The capital of France is Paris.",
+   "ok": true
+  },
+  "command": {
+   "seconds": 3.68,
+   "push_mean_ms": 16.8,
+   "push_worst_ms": 24.5,
+   "end_ms": 25.0,
+   "end_to_first_token_ms": 466,
+   "pause": 0.905756413936615,
+   "reply_tps": 91.7,
+   "reply": "Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's up.",
+   "ok": true
+  },
+  "market": {
+   "seconds": 7.68,
+   "push_mean_ms": 23.3,
+   "push_worst_ms": 35.4,
+   "end_ms": 39.5,
+   "end_to_first_token_ms": 526,
+   "pause": 0.9364078640937805,
+   "reply_tps": 70.6,
+   "reply": "You bought apples, bread, and a small jar of honey.\n\nFor breakfast, I'd suggest **honey-glazed apple toast**: toast the bread, top with thin apple slices, and drizzle honey over it. You could also make a quick **apple and honey sandwich** \u2014 slice the apples thin and layer them with the honey between the bread slices.\n\nBoth are quick, simple,",
+   "ok": true
+  },
+  "math": {
+   "seconds": 2.08,
+   "push_mean_ms": 12.3,
+   "push_worst_ms": 15.7,
+   "end_ms": 21.9,
+   "end_to_first_token_ms": 402,
+   "pause": 0.6600949764251709,
+   "reply_tps": 61.8,
+   "reply": "Seven times eight is fifty-six.",
+   "ok": true
+  }
+ }
+}

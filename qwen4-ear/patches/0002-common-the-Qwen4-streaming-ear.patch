@@ -1,4 +1,4 @@
-From 3a59691b1e672421e692be6d08d1455c811105fb Mon Sep 17 00:00:00 2001
+From 872dec4b6bf841f1963904bef94531af763f3b9e Mon Sep 17 00:00:00 2001
 From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:07:43 -0600
 Subject: [PATCH 2/6] common : the Qwen4 streaming ear
@@ -36,7 +36,7 @@ index 592758d21..4ff6ba443 100644
      fit.h
      file-lock.cpp
 diff --git a/common/arg.cpp b/common/arg.cpp
-index d2be50b65..46bc8fdef 100644
+index 97c57dd9b..42d64922b 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -41,6 +41,11 @@ static std::initializer_list<enum llama_example> mmproj_examples = {
@@ -51,7 +51,7 @@ index d2be50b65..46bc8fdef 100644
  static std::string read_file(const std::string & fname) {
      std::ifstream file(fname);
      if (!file) {
-@@ -972,7 +977,9 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
+@@ -975,7 +980,9 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
          // download calls common_params_handle_models() itself and prints the paths
          ctx_arg.ex == LLAMA_EXAMPLE_DOWNLOAD ||
          // export_graph_ops loads only metadata
@@ -62,7 +62,7 @@ index d2be50b65..46bc8fdef 100644
  
      if (!skip_model_download) {
          // handle model and download
-@@ -2658,6 +2665,55 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2661,6 +2668,55 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.cont_batching = value;
          }
      ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CONT_BATCHING"));

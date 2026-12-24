@@ -22,8 +22,9 @@ its own folder and the live server was not touched.
 | `verify/` | scripts for the numeric check, the API test and the measurements |
 | `results/` | the output of these scripts from the test machine |
 
-The patches apply on `../BASE` plus `../patches` (0001 to 0006). The flags and the API are described in
-`tools/ear/README.md` of the patched tree.
+The patches apply on `../BASE` plus all of `../patches` (0001 to 0011, the K/V cache types below 4 bits among
+them): one `llama-server` has `--ear` and `-ctk q3_kv`. The flags and the API are described in `tools/ear/README.md`
+of the patched tree. See "With the K/V types below 4 bits" for the checks of the two together.
 
 ## Build
 
@@ -193,6 +194,84 @@ Results:
   RAM are available (`verify/gpu_free.sh`). The folder of `--cache-disk` and `--slot-save-path` must be on a disk: a
   saved prompt of this model takes 210 to 300 MiB, and `/tmp` is RAM on the test machine.
 
+## With the K/V types below 4 bits
+
+The six patches were first made on `../patches` 0001 to 0006. They are now made on 0001 to 0011, so the build has the
+ear and the cache types `q2_kv`, `q3_kv` and `q4_kv`. No hunk had to change: the two works touch other lines of
+`common/arg.cpp`, `src/llama-graph.cpp`, `src/llama-graph.h` and `src/models/qwen4exp.cpp`, and only line numbers
+and index lines of patches 0001, 0002 and 0006 differ. What was checked by reading:
+
+- The ear's own context (the five thinker layers) takes the default cache types, F16. It has no window of recent
+  cells and nothing of the low-bit code runs in it.
+- The rows go into the graph after layer 3 (`build_layer_inject`), before any cache of a later layer is written.
+  A graph is reused only for the same rows-or-no-rows shape, as before.
+- A pause score is read in the normal pass of the prompt. With a `*_kv` type, a request that goes back to a
+  checkpoint (each question about a live stream does) empties the F16 window: cells that were read at F16 are then
+  read at 3.25 bits. This is the rule of patch 0010 for every restore, not a thing of the ear.
+
+Checks on this build (`results/kv/`), the installed build untouched:
+
+| Check | Result |
+| --- | --- |
+| `test-backend-ops -b Vulkan0 -o FLASH_ATTN_EXT,SET_ROWS,CPY,GET_ROWS` | 8,283 of 8,283 passed (988 more cases are not supported on Vulkan and are skipped) |
+| Perplexity gate, `q4_0` | 1.5542 ± 0.0146, the figure of the installed build |
+| Perplexity gate, `q3_kv` | 1.5522 ± 0.0146, the figure of the installed build |
+| API test, `q4_0` (`KV=q4_0`) | 41 of 41 |
+| API test, `q3_kv` (`KV=q3_kv`) | 40 of 41 |
+
+```sh
+verify/kv_checks.sh results/kv                                 # backend ops and the two perplexity gates
+KV=q3_kv NCMOE=6 verify/serve_test.sh NAME --ear FILE --ear-experts-cpu --slot-save-path DIR --media-path DIR2 -- \
+    verify/client_test.py --slots --media-file math.wav
+```
+
+The check that fails with `q3_kv` is "audio_stream part: the command is understood". The timer command, sent as a
+live stream and asked about while it came in, got the reply "I don't have a built-in timer or alarm feature, but you
+can set a 5-minute timer on your phone", and the check wants the word "printer". The model heard the sound right: asked
+to repeat the request, it says "Set a timer for 5 minutes and remind me to check the printer." in every case below.
+The reply is a near tie at its first token, and the cache type moves it (`verify/kv_probe.py`, temperature 0):
+
+| Cache | Sound | First token | Reply |
+| --- | --- | --- | --- |
+| `q4_0` | file | Got 0.401, I 0.313 | "Got it! I've set a timer for 5 minutes. I'll remind you to check the printer when it's done." |
+| `q4_0` | live stream | Got 0.430, I 0.283 | the same |
+| `q3_kv` | file | Got 0.431, I 0.370 | "Got it! I've set a 5-minute timer. I'll remind you to check the printer when it's done." |
+| `q3_kv` | live stream | I 0.399, Got 0.388 | "I've set a 5-minute timer to remind you to check the printer." in this run, the refusal above in the API test |
+| `q3_kv`, `LLAMA_KV_WINDOW=0` | live stream | I 0.433, Got 0.354 | "I don't have a built-in timer or alarm function, ..." |
+
+After "I" the model goes on with "'ve set" or with "don't have": a second near tie. So with `q3_kv` a voice command
+can get another reply than with `q4_0`, as text prompts do with this cache type (`../bench/kv/RESULTS.md`), and the
+check is left as it is. The other 40 checks pass with `q3_kv`, among them the 23 s sound (6 of 6 words), the pause
+scores (0.73 to 0.96 for finished sentences, 0.007 to 0.12 for cut ones) and the saved slots.
+
+### Fit next to the everyday setup
+
+One start each, no sweep (`verify/voice_fit.sh`, `verify/fit_check.py`): the flags of `qwen-stack --everyday`
+(context 73,728, `q4_0`, drafting with the MTP head, `--reasoning-effort xhigh`, `-bs`, `--sleep-idle-seconds 300`),
+the launcher's rule for the number of expert layers in RAM with the ear's VRAM added, and its start check. Ear:
+`qwen4-ear-v2-Q4_K-encQ8.gguf`. The desktop held 762 MiB of the 16,303 MiB card.
+
+| Ear | Expert layers in RAM | VRAM ready / peak (MiB over the desktop) | Start check (prompt tok/s) | Text reply tok/s: prose, code with thinking | One 320 ms piece: mean (worst) ms | First token after the last sample, ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--ear-device none` (CPU) | 0, `-ub 512` | 14,951 / 15,048 | 1,765 | 98.7, 140.4 | 62 to 133 (221) | 354 to 575 |
+| on the GPU, `--ear-experts-cpu` | 3 | 15,354 / 15,484 | 1,170 | 72.6, 119.5 | 23 to 38 (77) | 317 to 405 |
+| all on the GPU | 10 | 15,042 / 15,190 | 873 | 59.5, 84.2 | 12 to 23 (35) | 402 to 526 |
+| on the GPU, `--ear-experts-cpu`, context 32,768 | 2 | 15,251 / 15,411 | 1,254 | 77.1, 125.7 | 22 to 37 (52) | 315 to 403 |
+
+- All voice turns were right in all four (a question as a file, and the command, the market and the sum as live
+  streams sent in real time).
+- With 1,248 MiB held by the desktop the rule gives 12 layers in RAM for the ear all on the GPU. The launcher stops
+  at 10.
+- The ear all on the GPU costs 40 % of the text speed. On the CPU it costs none and a piece of 320 ms takes 62 to
+  133 ms of CPU time: fast enough for live speech, with the CPU free of expert layers. What a speech output on the
+  same CPU does to these times was not measured.
+- With `--ear-experts-cpu` the run with 3 layers left only 57 MiB of the card free at the peak. The 1,210 MiB that the
+  rule was given for this ear is too low: 1,400 MiB (the 32,768 run) left 130 MiB.
+- `--sleep-idle-seconds`: the server slept (20 s in the test), and a sound woke it in 10.2 s, the ear loaded again
+  in 4.8 s of these. It was right after that.
+- The chat template of the model refuses `enable_thinking: false` next to the server's `--reasoning-effort xhigh`
+  (HTTP 500). A client that wants no thinking sends `"reasoning_effort": "off"` in the request.
+
 ## Things that differ from the reference, and why
 
 - The three clips of the first phase (`clip1_question.wav` and so on) are cut off after 1.4 to 2 s. An independent
@@ -211,8 +290,8 @@ Results:
 ## Limits
 
 - The server needs a Qwen4 model without `--mmproj`. Sounds are for the chat route in the OpenAI format.
-- Not tested: the Anthropic and Responses formats with sounds, `--sleep-idle-seconds`, more than one slot, Q5_K and
-  Q8_0 ears in the server (both pass the numeric check, and Q8_0 passed the end-to-end test in `llama-ear`).
+- Not tested: the Anthropic and Responses formats with sounds, more than one slot, `q2_kv` and `q4_kv` with sounds,
+  Q5_K and Q8_0 ears in the server (both pass the numeric check, and Q8_0 passed the end-to-end test in `llama-ear`).
 - The token count route does not take sounds, and the router mode does not serve the routes of the ear.
 - Next to a DFlash drafter the pause detector is off, because both read layer outputs of the model.
 - Only English speech was tested. The ear has no voice of its own: speech output is another part.
