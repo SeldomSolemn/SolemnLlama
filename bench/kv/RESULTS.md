@@ -2,12 +2,13 @@
 
 Three new cache types for `-ctk` and `-ctv` (`q2_kv`, `q3_kv`, `q4_kv`: 2.25, 3.25 and 4.25 bits per value) and an
 F16 window of the most recent tokens beside them, in the llama.cpp Vulkan and CPU backends (patches `0007`-`0011`).
-This file compares them with `-ctk q4_0 -ctv q4_0`, which the launcher runs today. Why the format is what it is, and
-the experiments behind each choice, is in [`DESIGN.md`](DESIGN.md).
+This file compares them with `-ctk q4_0 -ctv q4_0`, which the launcher ran in every mode until December 24 and
+still runs outside `full`. Why the format is what it is, and the experiments behind each choice, is in
+[`DESIGN.md`](DESIGN.md).
 
 ## Summary
 
-| | `q4_0` (today) | `q3_kv` | `q2_kv` keys, `q3_kv` values |
+| | `q4_0` | `q3_kv` | `q2_kv` keys, `q3_kv` values |
 |---|---|---|---|
 | Bytes per context token | 7,776 | 5,616 | 4,592 |
 | Cache at 131,072 context, window included | 972 MiB | 790 MiB | 662 MiB |
@@ -36,16 +37,18 @@ is free, and a GiB is 138,000 tokens of `q4_0` cache, 191,000 of `q3_kv` and 234
 - `q4_kv` is 5.5% smaller than `q4_0` at the same scores. With the window it scores a little better than `q4_0`, but
   the window takes back the memory, so there is no reason to run it on this card.
 
-## What the launcher should run
+## What the launcher runs
 
-Not applied: `launcher/qwen-stack` and the installed build are unchanged.
+Applied to `full` on December 24: the build with patches `0001`-`0011` is installed, and `launcher/qwen-stack` runs
+that mode with `q3_kv`. The checks of that change are in "The launcher after the change" below.
 
-1. `full` (131,072): `-ctk q3_kv -ctv q3_kv`, and `-ctkd q3_kv -ctvd q3_kv` for the draft head. With the desktop
-   running, the launcher's own rule then keeps one expert layer in RAM instead of two.
-2. `everyday` (73,728) and `desk` (145,408): the same types, for headroom only. Both already run on the GPU at the
-   free VRAM of these tests; they would need 110 MiB less (measured) and about 195 MiB less (computed), so they stay
-   on the GPU with more of the card taken by other programs. The price is up to 4% of prompt speed.
-3. `short` (32,768): stay on `q4_0`. The saving is 46 MiB and nothing is gained from it.
+1. `full` (131,072): `-ctk q3_kv -ctv q3_kv`, and `-ctkd q3_kv -ctvd q3_kv` for the draft head. At the same free
+   VRAM the launcher's own rule then keeps one expert layer less in RAM.
+2. `everyday` (73,728) and `desk` (145,408): not changed. The same types would give headroom only. Both already run
+   on the GPU at the free VRAM of these tests; they would need 110 MiB less (measured) and about 195 MiB less
+   (computed), so they would stay on the GPU with more of the card taken by other programs. The price is up to 4% of
+   prompt speed.
+3. `short` (32,768): stays on `q4_0`. The saving is 46 MiB and nothing is gained from it.
 
 Without the desktop (about 1.2 GiB more free) `full` already runs on the GPU with `q4_0`. The smaller cache is then
 worth context, not speed: by the bytes per token, about 250,000 tokens fit on the GPU with `q4_0` and about 335,000
@@ -53,7 +56,7 @@ with `q3_kv`. That is computed from the launcher's numbers and was not run.
 
 The numbers the launcher needs, from the VRAM measured after load (`REQ256` is that plus the launcher's margin):
 
-| Mode | `REQ256` today | with `q3_kv` | with `q2_kv` keys, `q3_kv` values |
+| Mode | `REQ256` with `q4_0` | with `q3_kv` | with `q2_kv` keys, `q3_kv` values |
 |---|---|---|---|
 | short | 14,431 | 14,385 | 14,352 |
 | everyday | 14,768 | 14,658 | 14,584 |
@@ -62,6 +65,10 @@ The numbers the launcher needs, from the VRAM measured after load (`REQ256` is t
 
 `REQ512` was not measured with the new types (`-ub 512` was never run); the same differences should hold: 14,536
 for short and 14,869 for everyday with `q3_kv`.
+
+The launcher passes `-bs` (backend sampling) since December 22, which none of the runs in the sections below used,
+and all its figures are 60 higher for it. Its `full` figure therefore went from 15,345 to 15,158, the same 187 MiB
+down as in the table.
 
 Two larger modes fit where `full` fits today, if context is worth more than speed:
 
@@ -76,6 +83,46 @@ Two larger modes fit where `full` fits today, if context is worth more than spee
 What the change costs: the build has to carry five more patches (155 KB; `0007` and `0011` change the Vulkan flash
 attention kernels, `0009` and `0010` are measuring tools), and a slot restored from a file answers its first
 requests from the quantized cache alone, see "Checks".
+
+### The launcher after the change
+
+Run on December 24 with the installed launcher on a test port (`run/launcher-test.sh`, `run/deeptest.sh`; every
+line they printed is in `results/launcher-full.txt`). The launcher's flags, `-bs` included. One run each.
+
+Old and new setting at the same desktop level (1,217 MiB of the card in use, 15,087 MiB free), on a 124,855-token
+document, which is 95% of the context:
+
+| | `q4_0`, figure 15,345 (before) | `q3_kv`, figure 15,158 (now) |
+|---|---|---|
+| Expert layers the rule keeps in RAM | 2 | 1 |
+| The document is read at | 819 tok/s | 1,020 tok/s |
+| Needles found in it | 24 of 24 | 24 of 24 |
+| The server's own VRAM at its peak | 15,048 MiB | 15,042 MiB |
+| Lowest free VRAM on the card | 38 MiB | 44 MiB |
+
+With more of the card taken (1,354 to 1,362 MiB) the old setting kept three layers in RAM and the new one two: a
+103,803-token prompt at 742 against 802 tok/s (the first of the two ran while another session used four CPU cores,
+so the speeds are not a clean pair), and 24 of 24 needles at 124,811 tokens with the new one, with 18 MiB of the card
+left at the lowest point.
+
+- **The margin is the same as before, and it is thin.** The two peaks are equal, so the new figure leaves the room
+  the old one left. That room is too small when layers are in RAM and a document fills the context, with either
+  cache: the rule accepts one layer in RAM from 14,959 MiB free (two layers with `q4_0` from 14,964), and the server
+  peaked at 15,042 (15,048). A start that lands less than about 85 MiB above such a threshold (about 140 by the
+  two-layer run) runs out of card near the context limit, and the start check does not see it, because it reads a
+  1,300-token prompt. This was not changed: it is how the figure has worked, in every mode, and the other modes
+  were not measured at their limit.
+- **Every layer on the GPU was not run.** `full` with `q3_kv` and `-bs` needs the desktop at or below about
+  1,146 MiB for that, and it held 1,217 MiB or more during these tests. The figure 15,158 is the measured load
+  difference applied to the old figure, not a measured all-GPU limit.
+- **A build without the new types.** `qwen-stack --rollback` can bring back the build from before these patches.
+  The launcher asks the build (`llama-server --help`) and then runs `full` with `q4_0` and the old figure. Run with
+  the old build still installed: three layers in RAM at 14,949 MiB free, 111 MiB left at the lowest point.
+- **The update gate.** `update.sh update` now also measures the perplexity of the new build with `q3_kv` and stops
+  if it is more than 0.005 above the same build's `q4_0`. On this build: 1.5522 against 1.5542 (each ± 0.0146).
+- **Before the install** the new build passed the checks `update.sh` runs: the same perplexity as the build it
+  replaced (1.5542), a right answer, a well-formed tool call, and 114.9 against 104.1 tok/s on the gate's prompts.
+- `short` and `desk` start as before, with `q4_0`.
 
 ## Setup
 
@@ -360,6 +407,7 @@ that length is the model. The 2/3-bit pair missed in three of its seven runs, on
 - Windows above 4,096 cells, and a window of `q8_0` rows (half the memory and half the read cost).
 - The 2/3-bit pair on code at 131,072 context, and any context above 192,512.
 - The card without the desktop: every limit here has 1,310 MiB taken by it.
+- `-bs` with the new types, apart from the launcher runs above (one run each). `full` with every layer on the GPU.
 
 ## Files
 
@@ -372,6 +420,7 @@ that length is the model. The 2/3-bit pair missed in three of its seven runs, on
 | `analysis/kvsim.py`, `sweep.py`, `results-*.tsv` | The offline design experiments and their rows. |
 | `results/quality-*.txt` | `kvcmp.py` output for every quality set. |
 | `results/queue-*.log` | What each queue printed. |
+| `run/install-gate.sh`, `launcher-test.sh`, `deeptest.sh`, `results/launcher-full.txt` | The checks of the launcher change and what they printed. |
 
 `queue-d.sh` was stopped after its first rounds to rebuild with the one-compare window check; `queue-d0.sh` checked
 that build and `queue-d2.sh` ran the rest. Two of the earlier rounds ran while another program used the CPU

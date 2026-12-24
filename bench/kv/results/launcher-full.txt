@@ -1,0 +1,91 @@
+The launcher's full mode with the q3_kv cache: checks of December 24 (run/install-gate.sh, run/launcher-test.sh,
+run/deeptest.sh). Build: upstream 1e7cca681 + patches 0001-0011, installed to ~/.local/opt/qwen-llama. The launcher
+passes -bs. One run each; the desktop held 1,217 to 1,362 MiB of the card, and another session used the CPU at times.
+
+== 1. checks before the install (update.sh steps 3 and 4), installed = the build before the patches 0007-0011
+ppl installed q4_0: 1.5542 +/- 0.01463
+ppl new       q4_0: 1.5542 +/- 0.01463
+ppl new      q3_kv: 1.5522 +/- 0.01460
+(the server check of that first run is void for the new build: another session started three builds, load 65,
+ and the server did not finish loading in 3 minutes. Repeated on a quiet machine:)
+gate installed: {"sanity": "ok", "tool": "ok", "speed": 104.1, "prefill": 1458.0, "detail": {"think": [152.4, 108.9], "code": [103.6, 109.6], "edit": [92.5, 85.9]}}
+gate new:       {"sanity": "ok", "tool": "ok", "speed": 114.9, "prefill": 1718.0, "detail": {"think": [155.1, 106.3], "code": [104.2, 111.8], "edit": [111.0, 113.4]}}
+
+== 2. the edited launcher with the old build still installed: no q3_kv there, so full runs q4_0 as before
+gpu.sh: card 1354 MiB in use before the start, RAM available 18413 MiB
+== lt-oldbuild-full: qwen-stack --full (card 16304 MiB, 1354 in use before the start, QWEN_CPU_LAYERS=unset)
+note: the build in /home/seldom/.local/opt/qwen-llama has no q3_kv cache; full runs with q4_0 as before
+VRAM: 14949 MiB free now; full needs 15345 with all experts on the GPU (-ub 256) -> 3 expert layers in RAM
+starting llama-server (mode: full, ctx 131072, 3 CPU expert layers)...
+  pid 2614852  log: /home/seldom/.local/state/qwen-stack/llama-8095.log
+waiting for llama-server......... ready
+start check: OK (prompt speed 1096 tok/s, 155 MiB VRAM free)
+  note: 3 expert layer(s) in RAM, so this is slower than the mode can be (1 layer ~120 tok/s, 2 ~105, 3+ ~95).
+        For full speed close GPU-heavy apps and restart: qwen-stack --stop, then qwen-stack --full
+llama-server is up on port 8095 (mode: full); not opening OpenCode
+vram: server adds 14794 MiB after the start check, 156 MiB free
+cmdline: /home/seldom/.local/opt/qwen-llama/bin/llama-server -m /home/seldom/llm/qwen4-q8ngram/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf -dev Vulkan0 -ngl 99 --n-cpu-moe 3 -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 -c 131072 -np 1 -b 512 -ub 256 --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0 --jinja --checkpoint-min-step 4096 --reasoning-effort xhigh --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 -bs --host 127.0.0.1 --port 8095 
+lt-oldbuild-full           deep100    91.9 tok/s | 29.51 ms/pass x 2.71 tok/pass (acc 0.58) | prompt 103803 @   742/s | gpu  79% cpu   63% | other cpu 416% | disk 1537.4 MiB | clk 1521 MHz (min 1115)  81 W | vram left 158 | n=1 [92] BUSY-CPU
+vram: lowest free during the run 111 MiB, now 158 MiB free
+llama-server stopped
+
+== 3. the launcher with the new build: 104k-token prompt, then 24 needles in a 124,811-token document
+gpu.sh: card 1362 MiB in use before the start, RAM available 18361 MiB
+== lt-newbuild-full: qwen-stack --full (card 16304 MiB, 1362 in use before the start, QWEN_CPU_LAYERS=unset)
+VRAM: 14933 MiB free now; full needs 15158 with all experts on the GPU (-ub 256) -> 2 expert layers in RAM
+starting llama-server (mode: full, ctx 131072, 2 CPU expert layers)...
+  pid 3229967  log: /home/seldom/.local/state/qwen-stack/llama-8095.log
+waiting for llama-server................................................... ready
+start check: OK (prompt speed 1193 tok/s, 242 MiB VRAM free)
+  note: 2 expert layer(s) in RAM, so this is slower than the mode can be (1 layer ~120 tok/s, 2 ~105, 3+ ~95).
+        For full speed close GPU-heavy apps and restart: qwen-stack --stop, then qwen-stack --full
+llama-server is up on port 8095 (mode: full); not opening OpenCode
+vram: server adds 14699 MiB after the start check, 243 MiB free
+cmdline: /home/seldom/.local/opt/qwen-llama/bin/llama-server -m /home/seldom/llm/qwen4-q8ngram/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf -dev Vulkan0 -ngl 99 --n-cpu-moe 2 -ot per_layer_token_embd=CPU -fa on -ctk q3_kv -ctv q3_kv -c 131072 -np 1 -b 512 -ub 256 --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic --spec-draft-n-ubatch 64 -ctkd q3_kv -ctvd q3_kv --jinja --checkpoint-min-step 4096 --reasoning-effort xhigh --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 -bs --host 127.0.0.1 --port 8095 
+lt-newbuild-full           deep100   123.1 tok/s | 30.40 ms/pass x 3.74 tok/pass (acc 0.76) | prompt 103803 @   802/s | gpu  82% cpu   50% | other cpu  41% | disk 1739.5 MiB | clk 1501 MHz (min 28)  84 W | vram left 135 | n=1 [123]
+lt-newbuild-full: document of 2999 paragraphs, 124811 tokens before the question, 24 needles
+lt-newbuild-full: 24/24 needles found at 124811 tokens | first request 124855 tokens at 806 tok/s
+vram: lowest free during the run 18 MiB, now 36 MiB free
+llama-server stopped
+
+== 4. the same document with per-process VRAM (run/deeptest.sh), at one desktop level (1,217 MiB in use). "At the start"
+==    is after the start check for the launcher and before any request for the other, so compare the peaks:
+==    the launcher's own choice with q3_kv, then q4_0 with the layers the old figure (15345) gives
+gpu.sh: card 1217 MiB in use before the start, RAM available 18149 MiB
+== dt-q3-launcher (launcher): card 16304 MiB, 1217 in use, 15087 free before the start
+VRAM: 15086 MiB free now; full needs 15158 with all experts on the GPU (-ub 256) -> 1 expert layers in RAM
+starting llama-server (mode: full, ctx 131072, 1 CPU expert layers)...
+  pid 3236558  log: /home/seldom/.local/state/qwen-stack/llama-8095.log
+waiting for llama-server.................... ready
+start check: OK (prompt speed 1275 tok/s, 202 MiB VRAM free)
+  note: 1 expert layer(s) in RAM, so this is slower than the mode can be (1 layer ~120 tok/s, 2 ~105, 3+ ~95).
+        For full speed close GPU-heavy apps and restart: qwen-stack --stop, then qwen-stack --full
+llama-server is up on port 8095 (mode: full); not opening OpenCode
+flags: --n-cpu-moe 1 -ctk q3_kv -ctkd q3_kv  -bs 
+server holds 14884 MiB at the start, card free 203
+dt-q3-launcher: document of 2999 paragraphs, 124811 tokens before the question, 24 needles
+dt-q3-launcher: 24/24 needles found at 124811 tokens | first request 124855 tokens at 1020 tok/s
+llama-server stopped
+server peak 15042 MiB (+158 over the start), lowest card free 44 MiB
+
+gpu.sh: card 1217 MiB in use before the start, RAM available 18161 MiB
+== dt-q4-oldrule (q4): card 16304 MiB, 1217 in use, 15087 free before the start
+q4_0, 2 expert layers in RAM
+ready 8x2s pid 3240669 vram_used 16017 MiB
+flags: --n-cpu-moe 2 -ctk q4_0 -ctkd q4_0  -bs 
+server holds 14800 MiB at the start, card free 287
+dt-q4-oldrule: document of 2999 paragraphs, 124811 tokens before the question, 24 needles
+dt-q4-oldrule: 24/24 needles found at 124811 tokens | first request 124855 tokens at 819 tok/s
+server peak 15048 MiB (+248 over the start), lowest card free 38 MiB
+
+== 5. the modes that were not changed still start with q4_0 (start and stop only)
+== lt-short: qwen-stack --short (card 16304 MiB, 1217 in use before the start, QWEN_CPU_LAYERS=unset)
+VRAM: 15086 MiB free now; short needs 14642 with all experts on the GPU (-ub 512) -> 0 expert layers in RAM
+start check: OK (prompt speed 1775 tok/s, 529 MiB VRAM free)
+vram: server adds 14557 MiB after the start check, 530 MiB free
+cmdline: ... --n-cpu-moe 0 -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 -c 32768 -np 1 -b 2048 -ub 512 --spec-type draft-mtp,ngram-mod ...
+== lt-desk: qwen-stack --desk (card 16304 MiB, 1217 in use before the start, QWEN_CPU_LAYERS=unset)
+VRAM: 15086 MiB free now; desk needs 14790 with all experts on the GPU (-ub 256) -> 0 expert layers in RAM
+start check: OK (prompt speed 1704 tok/s, 419 MiB VRAM free)
+vram: server adds 14667 MiB after the start check, 420 MiB free
+cmdline: ... --n-cpu-moe 0 -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 -c 145408 -np 1 -b 512 -ub 256 --spec-type ngram-mod ...

@@ -46,8 +46,9 @@ dead ends and what was not tested are in [`bench/speed2/RESULTS.md`](bench/speed
 ### K/V cache below 4 bits, December 24
 
 Patches `0007`-`0011` add three cache types for `-ctk` and `-ctv` (`q2_kv`, `q3_kv`, `q4_kv`: 2.25, 3.25 and 4.25
-bits per value) and an F16 window of the most recent tokens beside them. Nothing changes until the types are chosen:
-the launcher still runs `q4_0`. Measured with the desktop holding 1.3 GiB of the card:
+bits per value) and an F16 window of the most recent tokens beside them. Nothing changes until the types are chosen.
+The launcher's `full` mode (131,072 context) runs `q3_kv` since December 24; the other modes run `q4_0`. Measured
+with the desktop holding 1.3 GiB of the card:
 
 | | `q4_0` | `q3_kv` | `q2_kv` keys, `q3_kv` values |
 |---|---|---|---|
@@ -121,7 +122,8 @@ coding, and to 245-258 tok/s when a file is given back with edits.
       --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0 --jinja
 
 Adding `-bs` (backend sampling) gave the same output for the same seeds and was 18-21% faster on long copied text
-and 3-4% on thinking and code, for 51 MiB more VRAM (`bench/speed2/RESULTS.md`). It is not in the launcher yet.
+and 3-4% on thinking and code, for 51 MiB more VRAM (`bench/speed2/RESULTS.md`). The launcher passes it, and its
+VRAM figures are 60 MiB higher for it.
 
 The shortlist only limits what the draft head may propose. The main model verifies every token against its full
 vocabulary, so a token missing from the list costs a rejected draft, not a wrong output.
@@ -132,7 +134,8 @@ vocabulary, so a token missing from the list costs a rejected draft, not a wrong
 
 1. fetches upstream and sorts the patches: applies cleanly / already merged upstream (dropped) / no longer applies (stop);
 2. builds llama-server in a staging tree beside the source tree;
-3. measures perplexity on `gate/ppl.txt` and compares it with the installed build (may be up to 0.005 worse);
+3. measures perplexity on `gate/ppl.txt` and compares it with the installed build (may be up to 0.005 worse), then
+   once more on the new build with the `q3_kv` cache of the `full` mode (may be up to 0.005 above its own `q4_0`);
 4. starts the installed and the new build in turn on port 8091 and runs `gate/gate.py` on both: a simple answer,
    a tool call, and decode speed on three fixed prompts (the new build must reach 0.90 of the installed one);
 5. installs only if everything passed, keeps the previous build in `~/.local/opt/qwen-llama.prev`

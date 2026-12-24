@@ -26,6 +26,10 @@ LOG="$LOGDIR/llama.log"; [ "$LLAMA_PORT" != 8081 ] && LOG="$LOGDIR/llama-$LLAMA_
 # The three modes run the tuned llama-server in $TUNED (see its README.md) with every expert layer on the GPU:
 #   - the VRAM for that comes from a small draft batch, a 4-bit draft KV cache and, when VRAM is short,
 #     -b 512 -ub 256 (slower prompt processing, same decode). Context sizes are unchanged.
+#   - full (2026-12-24) keeps its K/V cache at 3.25 bits per value instead of 4.5 (-ctk/-ctv q3_kv, patches 0007-0011;
+#     the newest 4,096 tokens are also held at 16 bits). Same measured quality, 187 MiB less VRAM, which is about one
+#     expert layer more on the GPU when the card is shared with the desktop. The other modes stay on q4_0: they gain
+#     nothing from it. Undo: KV=q4_0 and REQ256=15345 on the --full line. Numbers: bench/kv/RESULTS.md in the patches repo.
 #   - drafts are verified by the main model as before; the draft side got cheaper and better accepted:
 #     rejection-sampled drafts, an n-gram drafter for copied text, and a draft head that proposes from a
 #     50k-token shortlist (LLAMA_MTP_SHORTLIST; built from English and code, so drafting does not help
@@ -51,22 +55,25 @@ TUNED="$HOME/.local/opt/qwen-llama"
 SLEEP=${QWEN_SLEEP_SECONDS:-300}; [[ "$SLEEP" =~ ^[0-9]+$ ]] || SLEEP=300
 SLEEP_ARGS=(); [ "$SLEEP" -gt 0 ] && SLEEP_ARGS=(--sleep-idle-seconds "$SLEEP")
 MODE=default; CTX=131072; NCMOE=10; OC_CTX=131072; OC_OUT=32768; SLOTS=()
+KV=q4_0   # K/V cache type of the tuned modes, for the model and for the draft head (full: q3_kv, below)
 # drafting in the tuned modes: the model's draft head plus an n-gram drafter for copied text
 SPEC=(--spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0)
 # REQ512 / REQ256: MiB of free VRAM a healthy all-GPU start needs with -ub 512 / -ub 256 (0 = not offered).
 #   short, everyday: VRAM used at the context limit (measured twice, within 35 MiB).
 #   full: 15120 used after load + 138 that must still be free (cliff measured at 121-125 MiB for 114k context
 #   and 80-96 for 73.7k; 138 is the extrapolation to 131k, and the start check below covers the error).
+#   All four are 60 higher since 2026-12-22 for -bs (backend sampling), and full is 187 lower since 2026-12-24 for
+#   the q3_kv cache (14,612 MiB after load against 14,799 with q4_0, both with two expert layers in RAM).
 # ROOM: MiB to keep free beyond that before choosing the bigger prompt batch (everyday: room for a browser).
 REQ512=0; REQ256=0; ROOM=0
 case "${1:-}" in
   "")         ;;
-  --short)    MODE=short;    CTX=32768;  OC_CTX=32000;  OC_OUT=8192;  REQ512=14582; REQ256=14431; ROOM=150 ;;
-  --everyday) MODE=everyday; CTX=73728;  OC_CTX=73000;  OC_OUT=16384; REQ512=14979; REQ256=14768; ROOM=450 ;;
-  --full)     MODE=full;     CTX=131072; OC_CTX=131072; OC_OUT=32768; REQ512=0;     REQ256=15285; ROOM=0   ;;
+  --short)    MODE=short;    CTX=32768;  OC_CTX=32000;  OC_OUT=8192;  REQ512=14642; REQ256=14491; ROOM=150 ;;
+  --everyday) MODE=everyday; CTX=73728;  OC_CTX=73000;  OC_OUT=16384; REQ512=15039; REQ256=14828; ROOM=450 ;;
+  --full)     MODE=full;     CTX=131072; OC_CTX=131072; OC_OUT=32768; REQ512=0;     REQ256=15158; ROOM=0;  KV=q3_kv ;;
   # desk: always the small prompt batch. No draft head. 14730 = the 14596 MiB it took at 145408 context plus the
   # ~130 it grew with the context full (measured 2026-12-14); with less free, expert layers go to RAM as elsewhere.
-  --desk)     MODE=desk;     CTX=145408; OC_CTX=144000; OC_OUT=32768; REQ512=0;     REQ256=14730; ROOM=0
+  --desk)     MODE=desk;     CTX=145408; OC_CTX=144000; OC_OUT=32768; REQ512=0;     REQ256=14790; ROOM=0
               SPEC=(--spec-type ngram-mod) ;;
   --stop)     MODE=stop ;;
   --update)   MODE=update ;;
@@ -210,6 +217,14 @@ else
     exit 1
   fi
 
+  # full asks for the q3_kv cache (patches 0007-0011). A build without it, as after qwen-stack --rollback to an older
+  # one, runs full the way it ran before: with q4_0, which needs 187 MiB more.
+  if [ "$KV" != q4_0 ] && [[ "$(LD_LIBRARY_PATH="$TUNED/bin" "$TUNED/bin/llama-server" --help 2>/dev/null || true)" != *"$KV"* ]]; then
+    echo "note: the build in $TUNED has no $KV cache; $MODE runs with q4_0 as before"
+    KV=q4_0; REQ256=$(( REQ256 + 187 ))
+  fi
+  SPEC=("${SPEC[@]/q4_0/$KV}")   # the draft head's cache follows the model's
+
   # one line if the weekly check found newer upstream commits (reads a status file, no network)
   [ -x "$PATCHES/update.sh" ] && "$PATCHES/update.sh" notice 2>/dev/null || true
 
@@ -242,13 +257,14 @@ else
       "${PIN[@]}" \
       -ngl 99 --n-cpu-moe "$NCMOE" \
       -ot per_layer_token_embd=CPU \
-      -fa on -ctk q4_0 -ctv q4_0 \
+      -fa on -ctk "$KV" -ctv "$KV" \
       -c "$CTX" -np 1 -b "$BATCH" -ub "$UB" \
       "${SPEC[@]}" \
       --jinja \
       --checkpoint-min-step 4096 \
       --reasoning-effort xhigh \
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+      -bs \
       "${SLEEP_ARGS[@]}" \
       --host 127.0.0.1 --port "$LLAMA_PORT" \
       > "$LOG" 2>&1 &

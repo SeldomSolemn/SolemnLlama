@@ -103,9 +103,10 @@ vram_free() {   # MiB free on the card with the most VRAM
   echo $(( (best - $(cat "$main/device/mem_info_vram_used")) / 1048576 ))
 }
 
-run_ppl() {     # $1 = bin dir; prints the perplexity or nothing
+run_ppl() {     # $1 = bin dir, $2 = K/V cache type (default q4_0); prints the perplexity or nothing
+  local kv=${2:-q4_0}
   LD_LIBRARY_PATH="$1" "$1/llama-perplexity" -m "$MODEL" -f "$HERE/gate/ppl.txt" -c 4096 -b 512 \
-    -dev Vulkan0 -ngl 99 -ot per_layer_token_embd=CPU -fa on -ctk q4_0 -ctv q4_0 --no-warmup 2>&1 \
+    -dev Vulkan0 -ngl 99 -ot per_layer_token_embd=CPU -fa on -ctk "$kv" -ctv "$kv" --no-warmup 2>&1 \
     | sed -n 's/.*Final estimate: PPL = \([0-9.]*\).*/\1/p' | tail -1
 }
 
@@ -182,6 +183,11 @@ do_update() {
     && echo "      note: small steps have added up: the first build measured $ppl_first. Worth a closer look before relying on it."
   awk -v a="$ppl_new" -v b="$ppl_old" -v t="$PPL_TOLERANCE" 'BEGIN { exit !(a <= b + t) }' \
     || { echo "STOPPED: the new build predicts text worse than the installed one. Nothing was changed. Staging tree kept: $stage"; exit 1; }
+  # qwen-stack --full runs the q3_kv cache (patches 0007 and 0011): the same text with that cache on the new build
+  local ppl_q3; ppl_q3=$(run_ppl "$new" q3_kv)
+  echo "      new with the q3_kv cache of the full mode: ${ppl_q3:-not measured} (allowed: up to +$PPL_TOLERANCE over $ppl_new)"
+  [ -n "$ppl_q3" ] && awk -v a="$ppl_q3" -v b="$ppl_new" -v t="$PPL_TOLERANCE" 'BEGIN { exit !(a <= b + t) }' \
+    || { echo "STOPPED: the q3_kv cache of the new build failed its check (qwen-stack --full uses it). Nothing was changed. Staging tree kept: $stage"; exit 1; }
 
   echo "[4/5] start, tool call and speed check: installed build, then new build (a few minutes)"
   local j_old j_new s_old s_new
