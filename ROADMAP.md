@@ -20,7 +20,7 @@ end goal is a one-click setup on hardware people already own.
 
 | Tier | Hardware | Status |
 |---|---|---|
-| 1. Phone | Popular Android phones, models running on the phone itself | Planned, tracked in [Disconnect](https://github.com/SeldomSolemn/disconnect/blob/main/ROADMAP.md) |
+| 1. Phone | Popular Android phones, models running on the phone itself | Works today on Pixel 9 Pro XL (tracked in [Disconnect](https://github.com/SeldomSolemn/disconnect/blob/main/ROADMAP.md)); mid-range phone testing planned |
 | 2. Budget GPU | Low-cost AMD cards, such as 16 GB cards | Planned: not yet tested on any budget card |
 | 3. Mid-range GPU | Radeon RX 9070 XT 16 GB (RDNA4), an affordable mid-range card | Works today, measured on one card |
 

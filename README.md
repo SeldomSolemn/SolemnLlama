@@ -1,4 +1,4 @@
-# qwen-llama-patches
+# SolemnLlama
 
 Patches and build recipe for a tuned `llama-server` (Vulkan) that runs a Qwen4-35B-A3B GGUF with its MTP draft
 head on one 16 GB AMD card. Everything here applies on top of upstream [llama.cpp](https://github.com/ggml-org/llama.cpp)
@@ -106,6 +106,15 @@ and 87.2 tok/s on coding.
 speculative decoding with the model's DFlash2 assistant, quantized to `Q3_K_S` so that it fits beside the model at 64K
 context, plus n-gram drafting. At 64K, writing went from about 40 tok/s to 54-82 tok/s on chat and 70-88 tok/s on
 coding, and to 245-258 tok/s when a file is given back with edits.
+On December 25, the `q3_kv` cache patches (`0005`-`0011`) were ported to `glimmer-dflash2/` and a 256K mode was added
+to `glimmer-stack` (128K loaded at 14,280 MiB; 256K loaded at 14,683 MiB, 14,958 MiB at 193K read; perplexity 2.2578
+vs 2.2515 on `q8_0`).
+
+## Streaming Speech Ear (`qwen4-ear`)
+
+[`qwen4-ear/`](qwen4-ear/README.md) adds the Streaming Ear ("Hears" v2) to the tuned `llama-server` build so
+Qwen4-35B-A3B hears English speech directly on Vulkan without a separate speech-to-text step. It applies on top of
+`patches/0001`-`0011`, running `--ear` and `-ctk q3_kv` together on one 16 GB RX 9070 XT.
 
 ## Build
 
