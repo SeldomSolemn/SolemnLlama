@@ -62,6 +62,27 @@ with the desktop holding 1.3 GiB of the card:
 The measurements, the retrieval tests and what was not tested are in [`bench/kv/RESULTS.md`](bench/kv/RESULTS.md),
 the format and the experiments behind it in [`bench/kv/DESIGN.md`](bench/kv/DESIGN.md).
 
+### K/V cache in system memory, December 26
+
+Patch `0012` gives `--kv-offload-dir` a second place for the K/V of the sparse attention layers: system memory that
+the card reads in place, so the `q3_kv` kernels and the F16 window work as they do on the card. Upstream's flag
+alone keeps the K/V in a mapped file and gathers rows on the CPU. With `q3_kv`, the desktop holding 0.7 to 0.9 GiB
+of the card:
+
+| | K/V on the card | file (upstream) | system memory |
+|---|---|---|---|
+| VRAM per 1,000 context tokens | 5.9 MiB | 1.9 MiB | 1.9 MiB |
+| 131,072 context, a 124,754-token prompt | 1,697 tok/s | 812 tok/s | 1,676 tok/s |
+| One pass of the model while decoding there | 26.73 ms | 36.57 ms | 26.11 ms |
+| 262,144 context: expert layers kept in RAM | 4 | 0 | 0 |
+| A 249,837-token prompt there | 676 tok/s | 528 tok/s | 1,516 tok/s |
+| Log-perplexity against K/V on the card (32,768 context) | | +0.0030 ± 0.0012 | 0, token for token |
+
+524,288 context ran with one expert layer in RAM (a 499,667-token prompt at 829 tok/s, eight of eight facts
+found). The K/V takes 4,576 bytes of RAM per context token instead, outside the server's resident memory. The
+launcher does not use the flag. Everything measured, and what was not, is in
+[`bench/kv-offload/RESULTS.md`](bench/kv-offload/RESULTS.md).
+
 This is one model on one card. Nothing here was tested on other hardware.
 
 ## Contents
@@ -76,6 +97,7 @@ This is one model on one card. Nothing here was tested on other hardware.
 | `patches/0007-…`, `0008-…` | Local: the K/V cache types `q2_kv`, `q3_kv` and `q4_kv` (CPU and Vulkan), and `LLAMA_IDX_CACHE_TYPE` for the type of the indexer keys (default: the type of `-ctk`). |
 | `patches/0009-…`, `0010-…` | Local: measuring tools for a K/V cache. `llama-kv-dump` and `llama-kv-eval` (built with the examples, which `build.sh` leaves off), and `LLAMA_KV_EMU`, which emulates a cache type with a full-precision window. |
 | `patches/0011-…` | Local: with one of the new types, the most recent cells are also kept as F16 and attention reads them from there (`LLAMA_KV_WINDOW=<cells>`, default 1/32 of the context between 1,024 and 4,096, 0 = off). |
+| `patches/0012-…` | Local: with `--kv-offload-dir` (upstream #34174, part of `BASE`) the K/V of the sparse attention layers goes to system memory that the card reads in place when the RAM can hold it, and to upstream's mapped file otherwise (`LLAMA_KV_OFFLOAD_PINNED=0` keeps the file, `=1` skips the RAM check). Nothing changes without the flag, and the launcher does not pass it. |
 | `shortlist/ids-general-50k.bin` | The shortlist: 50,497 sorted int32 token ids. `coverage.txt` says how it was made and what it covers. `ids-16k.bin`, `ids-32k.bin` and `ids-64k.bin` are earlier lists that miss many everyday English words. |
 | `shortlist/ids-general-65k.bin` | The shortlist for Loyal's speed build: 64,901 sorted int32 token ids (`ids-32k.bin` plus every ASCII token with an id below 60,000). |
 | `update.sh` | Moves the build to the newest upstream: `check`, `update`, `rollback`, `install-timer` (see Updating). |
@@ -180,6 +202,8 @@ upstream is not picked up automatically.
 - The shared shortlist logits buffer is only safe with one slot (`-np 1`).
 - With a `q2_kv`, `q3_kv` or `q4_kv` cache, a slot restored from a file reads its most recent tokens at the cache's
   precision until the F16 window has filled again. These types were only run with one slot.
+- `--kv-offload-dir` was run with one slot, one sequence and `-ngl 99` only. The system-memory mode needs the RAM
+  for the K/V (4,576 bytes per context token with `q3_kv`) and is not in the launcher.
 
 ## Tried and left out
 

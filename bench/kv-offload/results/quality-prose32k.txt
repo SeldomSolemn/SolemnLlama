@@ -1,0 +1,8 @@
+# eval/q32: reference off, 2 chunk(s) of 32768, 32768 scored tokens, ppl 1.9293
+run                   ppl      dNLL      +-   KL mean   KL p99    top1   flipHC
+file               1.9352   0.00304 0.00118         -        -  0.9669
+off-nowindow       1.9356   0.00324 0.00120         -        -  0.9672
+pinned             1.9293   0.00000 0.00000   0.00000   0.0000  1.0000  0.00000
+# eval/q32: reference off-nowindow, 2 chunk(s) of 32768, 32768 scored tokens, ppl 1.9356
+run                   ppl      dNLL      +-   KL mean   KL p99    top1   flipHC
+file               1.9352  -0.00021 0.00110         -        -  0.9693

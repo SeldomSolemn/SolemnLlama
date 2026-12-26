@@ -1,0 +1,100 @@
+a64-off                  mode off ctx 73728 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 740 -> 15353 MiB (server adds 14613), system memory on the card 42 -> 80 MiB
+a64-off: document of 1706 paragraphs, 63850 tokens before the request, 8 needles
+a64-off: prompt 63891 tokens at 1736 tok/s | decode 97.9 / 110.8 tok/s (25.98 ms per pass, acceptance 0.52) | needles 8/8
+a64-off: server VRAM 14616 MiB after load, peak 14748 | system memory on the card (GTT) 36 -> peak 360 MiB | RSS 1358 -> peak 2358 MiB (anon 836, file 1902, shmem 0) | RAM available 18484 -> lowest 17336 MiB | card total peak 15468 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.57 (others 1.01)
+a64-file                 mode file ctx 73728 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 719 -> 14962 MiB (server adds 14243), system memory on the card 43 -> 71 MiB
+a64-file: document of 1706 paragraphs, 63850 tokens before the request, 8 needles
+a64-file: prompt 63891 tokens at 916 tok/s | decode 72.4 / 80.2 tok/s (34.24 ms per pass, acceptance 0.55) | needles 8/8
+a64-file: server VRAM 14247 MiB after load, peak 14338 | system memory on the card (GTT) 36 -> peak 129 MiB | RSS 1367 -> peak 3226 MiB (anon 763, file 2627, shmem 0) | RAM available 18348 -> lowest 17709 MiB | card total peak 15062 MiB | other models' VRAM 0 MiB | CPU cores: prompt 2.67 (others 0.56)
+a64-pinned               mode pinned ctx 73728 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 723 -> 15030 MiB (server adds 14307), system memory on the card 60 -> 398 MiB
+a64-pinned: document of 1706 paragraphs, 63850 tokens before the request, 8 needles
+a64-pinned: prompt 63891 tokens at 1714 tok/s | decode 94.9 / 112.1 tok/s (26.26 ms per pass, acceptance 0.52) | needles 8/8
+a64-pinned: server VRAM 14295 MiB after load, peak 14428 | system memory on the card (GTT) 358 -> peak 682 MiB | RSS 1379 -> peak 2667 MiB (anon 777, file 2172, shmem 0) | RAM available 17989 -> lowest 17072 MiB | card total peak 15173 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.53 (others 0.65)
+a128-off                 mode off ctx 131072 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 738 -> 15692 MiB (server adds 14954), system memory on the card 39 -> 83 MiB
+a128-off: document of 3009 paragraphs, 124713 tokens before the request, 8 needles
+a128-off: prompt 124754 tokens at 1697 tok/s | decode 117.8 / 98.3 tok/s (26.73 ms per pass, acceptance 0.57) | needles 8/8
+a128-off: server VRAM 14980 MiB after load, peak 15140 | system memory on the card (GTT) 44 -> peak 368 MiB | RSS 1378 -> peak 2365 MiB (anon 963, file 1850, shmem 0) | RAM available 18776 -> lowest 17811 MiB | card total peak 15867 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.54 (others 0.30)
+a128-file                mode file ctx 131072 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 712 -> 15035 MiB (server adds 14323), system memory on the card 43 -> 86 MiB
+a128-file: document of 3009 paragraphs, 124713 tokens before the request, 8 needles
+a128-file: prompt 124754 tokens at 812 tok/s | decode 77.4 / 74.1 tok/s (36.57 ms per pass, acceptance 0.60) | needles 8/8
+a128-file: server VRAM 14323 MiB after load, peak 14444 | system memory on the card (GTT) 44 -> peak 137 MiB | RSS 1402 -> peak 3618 MiB (anon 904, file 3109, shmem 0) | RAM available 18699 -> lowest 18060 MiB | card total peak 15166 MiB | other models' VRAM 0 MiB | CPU cores: prompt 2.33 (others 0.39)
+a128-pinned              mode pinned ctx 131072 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 902 -> 15311 MiB (server adds 14409), system memory on the card 85 -> 698 MiB
+a128-pinned: document of 3009 paragraphs, 124713 tokens before the request, 8 needles
+a128-pinned: prompt 124754 tokens at 1676 tok/s | decode 131.6 / 94.3 tok/s (26.11 ms per pass, acceptance 0.57) | needles 8/8
+a128-pinned: server VRAM 14409 MiB after load, peak 14569 | system memory on the card (GTT) 616 -> peak 940 MiB | RSS 1382 -> peak 2561 MiB (anon 927, file 2083, shmem 0) | RAM available 17714 -> lowest 16721 MiB | card total peak 15472 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.52 (others 0.21)
+a256-off-m3              mode off ctx 262144 K q3_kv V q3_kv ub 256 ncmoe 3: card VRAM 902 -> 16086 MiB (server adds 15184), system memory on the card 85 -> 144 MiB
+a256-off-m3: document of 6414 paragraphs, 249796 tokens before the request, 8 needles
+a256-off-m3: prompt 249837 tokens at 641 tok/s | decode 88.9 / 69.9 tok/s (34.74 ms per pass, acceptance 0.58) | needles 8/8
+a256-off-m3: server VRAM 15184 MiB after load, peak 15393 | system memory on the card (GTT) 62 -> peak 277 MiB | RSS 2260 -> peak 3337 MiB (anon 1078, file 2704, shmem 0) | RAM available 18437 -> lowest 17723 MiB | card total peak 16296 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.46 (others 0.15)
+a256-file                mode file ctx 262144 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 902 -> 15468 MiB (server adds 14566), system memory on the card 85 -> 168 MiB
+a256-file: document of 6414 paragraphs, 249796 tokens before the request, 8 needles
+a256-file: prompt 249837 tokens at 528 tok/s | decode 51.5 / 64.7 tok/s (50.69 ms per pass, acceptance 0.65) | needles 8/8
+a256-file: server VRAM 14566 MiB after load, peak 14763 | system memory on the card (GTT) 86 -> peak 179 MiB | RSS 1495 -> peak 3908 MiB (anon 999, file 3306, shmem 0) | RAM available 18404 -> lowest 17783 MiB | card total peak 15691 MiB | other models' VRAM 0 MiB | CPU cores: prompt 1.79 (others 0.05)
+a256-pinned              mode pinned ctx 262144 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 902 -> 15561 MiB (server adds 14659), system memory on the card 85 -> 1288 MiB
+a256-pinned: document of 6414 paragraphs, 249796 tokens before the request, 8 needles
+a256-pinned: prompt 249837 tokens at 1516 tok/s | decode 99.6 / 113.3 tok/s (26.01 ms per pass, acceptance 0.59) | needles 8/8
+a256-pinned: server VRAM 14659 MiB after load, peak 14893 | system memory on the card (GTT) 1206 -> peak 1299 MiB | RSS 1519 -> peak 2364 MiB (anon 1030, file 1759, shmem 0) | RAM available 17446 -> lowest 16754 MiB | card total peak 15817 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.51 (others 0.11)
+a512-pinned              mode pinned ctx 524288 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 902 -> 16077 MiB (server adds 15175), system memory on the card 85 -> 2468 MiB
+a512-pinned: document of 12500 paragraphs, 499626 tokens before the request, 8 needles
+a512-pinned: FAILED request: summary 1: HTTP Error 503: Service Unavailable
+a512-file                mode file ctx 524288 K q3_kv V q3_kv ub 256 ncmoe 0: card VRAM 902 -> 15982 MiB (server adds 15080), system memory on the card 85 -> 180 MiB
+a512-file: document of 12500 paragraphs, 499626 tokens before the request, 8 needles
+a512-file: FAILED request: summary 1: HTTP Error 503: Service Unavailable
+queue-a done 2026-12-26 01:36:36
+c512-pinned-ub128        mode pinned ctx 524288 K q3_kv V q3_kv ub 128 ncmoe 0: card VRAM 902 -> 16033 MiB (server adds 15131), system memory on the card 85 -> 2430 MiB
+c512-pinned-ub128: document of 12500 paragraphs, 499626 tokens before the request, 8 needles
+c512-pinned-ub128        OVER THE CARD: prompt at 198 tok/s after 20493 tokens, card VRAM 15623 MiB in use: stopping the test server
+c512-pinned-ub128: FAILED request: summary 1: HTTP Error 503: Service Unavailable
+c512-pinned-m1           mode pinned ctx 524288 K q3_kv V q3_kv ub 256 ncmoe 1: card VRAM 902 -> 15878 MiB (server adds 14976), system memory on the card 85 -> 2468 MiB
+c512-pinned-m1: document of 12500 paragraphs, 499626 tokens before the request, 8 needles
+c512-pinned-m1: prompt 499667 tokens at 829 tok/s | decode 63.1 / 82.5 tok/s (37.15 ms per pass, acceptance 0.57) | needles 8/8
+c512-pinned-m1: server VRAM 14976 MiB after load, peak 15393 | system memory on the card (GTT) 2386 -> peak 2770 MiB | RSS 1942 -> peak 7756 MiB (anon 1612, file 6851, shmem 0) | RAM available 16088 -> lowest 14930 MiB | card total peak 16296 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.43 (others 0.12)
+b256-off-m4              mode off ctx 262144 K q3_kv V q3_kv ub 256 ncmoe 4: card VRAM 902 -> 15840 MiB (server adds 14938), system memory on the card 85 -> 144 MiB
+b256-off-m4: document of 6414 paragraphs, 249796 tokens before the request, 8 needles
+b256-off-m4: prompt 249837 tokens at 676 tok/s | decode 71.7 / 86.6 tok/s (32.93 ms per pass, acceptance 0.54) | needles 8/8
+b256-off-m4: server VRAM 14938 MiB after load, peak 15261 | system memory on the card (GTT) 62 -> peak 155 MiB | RSS 2565 -> peak 4220 MiB (anon 1103, file 3538, shmem 0) | RAM available 18601 -> lowest 17756 MiB | card total peak 16164 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.54 (others 0.14)
+    sched_reserve:    Vulkan0 compute buffer size =   263.32 MiB
+    sched_reserve:    Vulkan0 compute buffer size =   263.32 MiB
+    sched_reserve:    Vulkan0 compute buffer size =   263.32 MiB
+off: saved 6039 tokens, 219.5 MiB (38118 bytes per token); restored 6039 tokens
+off: live run evaluated 1 prompt tokens, restored run 1
+off: tokens equal: True (40/40 the same); log-probabilities identical: True; largest difference 0, mean 0
+off: IDENTICAL
+pinned: saved 6039 tokens, 219.5 MiB (38118 bytes per token); restored 6039 tokens
+pinned: live run evaluated 1 prompt tokens, restored run 1
+pinned: tokens equal: True (40/40 the same); log-probabilities identical: True; largest difference 0, mean 0
+pinned: IDENTICAL
+l-pin-524288-ub128       mode pinned ctx 524288 K q3_kv V q3_kv ub 128 ncmoe 0: card VRAM 902 -> 16033 MiB (server adds 15131), system memory on the card 85 -> 2430 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =  2080.00 MiB (10 layers, system memory read in place by the device)
+    sched_reserve:    Vulkan0 compute buffer size =   436.19 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =   208.00 MiB (1 layers, system memory read in place by the device)
+l-pin-1048576-ub128      mode pinned ctx 1048576 K q3_kv V q3_kv ub 128 ncmoe 0: card VRAM 902 -> 16175 MiB (server adds 15273), system memory on the card 85 -> 5617 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =  4160.00 MiB (10 layers, system memory read in place by the device)
+    sched_reserve:    Vulkan0 compute buffer size =   859.69 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =   416.00 MiB (1 layers, system memory read in place by the device)
+l-pin-1048576-ub128-i2   mode pinned ctx 1048576 K q3_kv V q3_kv ub 128 ncmoe 0: card VRAM 902 -> 15822 MiB (server adds 14920), system memory on the card 85 -> 5617 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =  4160.00 MiB (10 layers, system memory read in place by the device)
+    sched_reserve:    Vulkan0 compute buffer size =   859.69 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =   416.00 MiB (1 layers, system memory read in place by the device)
+l-pin-1048576-ub128-i2m1 mode pinned ctx 1048576 K q3_kv V q3_kv ub 128 ncmoe 1: card VRAM 902 -> 16293 MiB (server adds 15391), system memory on the card 85 -> 4936 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =  4160.00 MiB (10 layers, system memory read in place by the device)
+    sched_reserve:    Vulkan0 compute buffer size =   892.66 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =   416.00 MiB (1 layers, system memory read in place by the device)
+l-pin-1048576-ub64-i2    mode pinned ctx 1048576 K q3_kv V q3_kv ub 64 ncmoe 0: card VRAM 902 -> 15815 MiB (server adds 14913), system memory on the card 85 -> 5545 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =  4160.00 MiB (10 layers, system memory read in place by the device)
+    sched_reserve:    Vulkan0 compute buffer size =   821.36 MiB
+    llama_kv_cache: Vulkan0_Sysmem KV buffer size =   416.00 MiB (1 layers, system memory read in place by the device)
+queue-b done 2026-12-26 02:02:07
+queue-c done 2026-12-26 02:02:07
+d512-pinned-m2           mode pinned ctx 524288 K q3_kv V q3_kv ub 256 ncmoe 2: card VRAM 902 -> 15719 MiB (server adds 14817), system memory on the card 85 -> 2468 MiB
+d512-pinned-m2: document of 12500 paragraphs, 499626 tokens before the request, 8 needles
+d512-pinned-m2: prompt 499667 tokens at 645 tok/s | decode 74.4 / 81.7 tok/s (37.45 ms per pass, acceptance 0.65) | needles 8/8
+d512-pinned-m2: server VRAM 14817 MiB after load, peak 15296 | system memory on the card (GTT) 2386 -> peak 2711 MiB | RSS 2158 -> peak 4868 MiB (anon 1621, file 3247, shmem 0) | RAM available 16075 -> lowest 15001 MiB | card total peak 16198 MiB | other models' VRAM 0 MiB | CPU cores: prompt 0.42 (others 0.13)
+q32w0/off exit 0 in 83 s: chunk 2/2 in 33.5 s, running ppl 1.9356 over 32768 tokens
+run                   ppl      dNLL      +-   KL mean   KL p99    top1   flipHC
+file               1.9352   0.00304 0.00118         -        -  0.9669
+off-nowindow       1.9356   0.00324 0.00120         -        -  0.9672
+pinned             1.9293   0.00000 0.00000   0.00000   0.0000  1.0000  0.00000
+run                   ppl      dNLL      +-   KL mean   KL p99    top1   flipHC
+file               1.9352  -0.00021 0.00110         -        -  0.9693
+queue-d done 2026-12-26 02:19:02
