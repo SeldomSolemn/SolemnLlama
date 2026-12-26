@@ -1,0 +1,517 @@
+From e3a007e51e6def884d32c6f88108c66c939dd793 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:16:07 -0600
+Subject: [PATCH 07/11] examples: kv-dump and kv-eval, tools to measure K/V
+ cache quantization
+
+kv-dump writes the attention inputs of chosen layers to files. kv-eval scores
+the second half of long chunks of a text and stores the log-probabilities of
+the reference run's top tokens, so that two cache types can be compared token
+by token (loss difference, KL divergence, top-1 agreement).
+---
+ examples/CMakeLists.txt         |   2 +
+ examples/kv-dump/CMakeLists.txt |   4 +
+ examples/kv-dump/kv-dump.cpp    | 189 +++++++++++++++++++++++
+ examples/kv-eval/CMakeLists.txt |   4 +
+ examples/kv-eval/kv-eval.cpp    | 258 ++++++++++++++++++++++++++++++++
+ 5 files changed, 457 insertions(+)
+ create mode 100644 examples/kv-dump/CMakeLists.txt
+ create mode 100644 examples/kv-dump/kv-dump.cpp
+ create mode 100644 examples/kv-eval/CMakeLists.txt
+ create mode 100644 examples/kv-eval/kv-eval.cpp
+
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index 39f802d25..97f65b40a 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -18,6 +18,8 @@ else()
+     add_subdirectory(debug)
+     add_subdirectory(embedding)
+     add_subdirectory(eval-callback)
++    add_subdirectory(kv-dump)
++    add_subdirectory(kv-eval)
+ 
+     add_subdirectory(gguf-hash)
+     add_subdirectory(gguf)
+diff --git a/examples/kv-dump/CMakeLists.txt b/examples/kv-dump/CMakeLists.txt
+new file mode 100644
+index 000000000..142b5109a
+--- /dev/null
++++ b/examples/kv-dump/CMakeLists.txt
+@@ -0,0 +1,4 @@
++set(TARGET llama-kv-dump)
++add_executable(${TARGET} kv-dump.cpp)
++target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
++target_compile_features(${TARGET} PRIVATE cxx_std_17)
+diff --git a/examples/kv-dump/kv-dump.cpp b/examples/kv-dump/kv-dump.cpp
+new file mode 100644
+index 000000000..3aa5ec67b
+--- /dev/null
++++ b/examples/kv-dump/kv-dump.cpp
+@@ -0,0 +1,189 @@
++// Research tool: writes named graph tensors (the Q/K/V that enter attention, indexer keys and queries) to files
++// while a text is decoded, so that K/V cache quantizers can be compared offline on real activations.
++//
++//   llama-kv-dump -m model.gguf -f text.txt -c 16384 -b 512 [-n TOKENS]
++//   env KV_DUMP_DIR    output directory (default: kv-dump)
++//       KV_DUMP_NAMES  comma separated names, the layer suffix "-<il>" is added by the graph
++//                      (default: Qcur,Kcur,Vcur,indexer_q,indexer_k_raw)
++//       KV_DUMP_LAST   names of which only the last call is kept (default: indexer_k, the pooled indexer keys)
++//
++// Each tensor goes to <dir>/<name>.f16 (values converted to f16, appended call by call) and one line per call
++// goes to <dir>/index.tsv: name, call number, type, ne0..ne3.
++
++#include "arg.h"
++#include "common.h"
++#include "log.h"
++#include "llama.h"
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <clocale>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++struct dump_state {
++    std::string dir = "kv-dump";
++    std::vector<std::string> prefixes;
++    std::vector<std::string> prefixes_last; // only the last call is kept
++    std::map<std::string, FILE *> files;
++    std::map<std::string, int> calls;
++    FILE * index = nullptr;
++    std::vector<uint8_t> raw;
++    std::vector<float> f32;
++    std::vector<ggml_fp16_t> f16;
++};
++
++static bool name_wanted(const std::vector<std::string> & prefixes, const char * name) {
++    for (const auto & p : prefixes) {
++        const size_t n = p.size();
++        // the prefix alone, or the prefix followed by "-<digits>"
++        if (strncmp(name, p.c_str(), n) != 0) {
++            continue;
++        }
++        if (name[n] == '\0') {
++            return true;
++        }
++        if (name[n] == '-' && name[n + 1] != '\0' && strspn(name + n + 1, "0123456789") == strlen(name + n + 1)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++static bool dump_cb(struct ggml_tensor * t, bool ask, void * user_data) {
++    auto & st = *(dump_state *) user_data;
++    const bool last_only = name_wanted(st.prefixes_last, t->name);
++    if (!last_only && !name_wanted(st.prefixes, t->name)) {
++        return false;
++    }
++    if (ask) {
++        return true;
++    }
++    if (!ggml_is_contiguous(t)) {
++        LOG_WRN("kv-dump: %s is not contiguous, skipped\n", t->name);
++        return true;
++    }
++
++    const int64_t n = ggml_nelements(t);
++    st.f16.resize(n);
++    if (t->type == GGML_TYPE_F32) {
++        st.f32.resize(n);
++        ggml_backend_tensor_get(t, st.f32.data(), 0, n*sizeof(float));
++        ggml_fp32_to_fp16_row(st.f32.data(), st.f16.data(), n);
++    } else if (t->type == GGML_TYPE_F16) {
++        ggml_backend_tensor_get(t, st.f16.data(), 0, n*sizeof(ggml_fp16_t));
++    } else {
++        LOG_WRN("kv-dump: %s has type %s, skipped\n", t->name, ggml_type_name(t->type));
++        return true;
++    }
++
++    FILE *& f = st.files[t->name];
++    if (f && last_only) {
++        fclose(f);
++        f = nullptr;
++    }
++    if (!f) {
++        const std::string path = st.dir + "/" + t->name + ".f16";
++        f = fopen(path.c_str(), "wb");
++        if (!f) {
++            LOG_ERR("kv-dump: cannot write %s\n", path.c_str());
++            exit(1);
++        }
++    }
++    fwrite(st.f16.data(), sizeof(ggml_fp16_t), n, f);
++    fprintf(st.index, "%s\t%d\t%s\t%lld\t%lld\t%lld\t%lld\n", t->name, st.calls[t->name]++, ggml_type_name(t->type),
++            (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3]);
++    return true;
++}
++
++int main(int argc, char ** argv) {
++    std::setlocale(LC_NUMERIC, "C");
++
++    common_params params;
++    params.n_predict = -1;
++    common_init();
++    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_COMMON)) {
++        return 1;
++    }
++
++    dump_state st;
++    if (const char * d = getenv("KV_DUMP_DIR")) {
++        st.dir = d;
++    }
++    for (int pass = 0; pass < 2; ++pass) {
++        const char * names = getenv(pass == 0 ? "KV_DUMP_NAMES" : "KV_DUMP_LAST");
++        std::string s = names ? names : (pass == 0 ? "Qcur,Kcur,Vcur,indexer_q,indexer_k_raw" : "indexer_k");
++        auto & dst = pass == 0 ? st.prefixes : st.prefixes_last;
++        size_t pos = 0;
++        while (pos <= s.size()) {
++            const size_t e = s.find(',', pos);
++            const std::string p = s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
++            if (!p.empty()) {
++                dst.push_back(p);
++            }
++            if (e == std::string::npos) {
++                break;
++            }
++            pos = e + 1;
++        }
++    }
++    st.index = fopen((st.dir + "/index.tsv").c_str(), "w");
++    if (!st.index) {
++        LOG_ERR("kv-dump: cannot write to %s (does the directory exist?)\n", st.dir.c_str());
++        return 1;
++    }
++
++    llama_backend_init();
++    llama_numa_init(params.numa);
++
++    params.cb_eval = dump_cb;
++    params.cb_eval_user_data = &st;
++    params.warmup = false;
++
++    auto llama_init = common_init_from_params(params);
++    auto * model = llama_init->model();
++    auto * ctx   = llama_init->context();
++    if (model == nullptr || ctx == nullptr) {
++        LOG_ERR("%s : failed to init\n", __func__);
++        return 1;
++    }
++
++    const llama_vocab * vocab = llama_model_get_vocab(model);
++    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, llama_vocab_get_add_bos(vocab), true);
++    if (params.n_predict > 0 && (size_t) params.n_predict < tokens.size()) {
++        tokens.resize(params.n_predict);
++    }
++    const int n_ctx = llama_n_ctx(ctx);
++    if ((int) tokens.size() > n_ctx) {
++        tokens.resize(n_ctx);
++    }
++    LOG_INF("kv-dump: %zu tokens, batch %d\n", tokens.size(), params.n_batch);
++
++    {
++        FILE * ft = fopen((st.dir + "/tokens.i32").c_str(), "wb");
++        fwrite(tokens.data(), sizeof(llama_token), tokens.size(), ft);
++        fclose(ft);
++    }
++
++    for (size_t i = 0; i < tokens.size(); i += params.n_batch) {
++        const size_t n = std::min<size_t>(params.n_batch, tokens.size() - i);
++        std::vector<llama_token> part(tokens.begin() + i, tokens.begin() + i + n);
++        common_batch batch = common_batch_get_one(ctx, part);
++        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
++            LOG_ERR("%s : failed to eval at token %zu\n", __func__, i);
++            return 1;
++        }
++        LOG_INF("kv-dump: %zu / %zu\n", i + n, tokens.size());
++    }
++
++    for (auto & [name, f] : st.files) {
++        fclose(f);
++    }
++    fclose(st.index);
++
++    llama_backend_free();
++    return 0;
++}
+diff --git a/examples/kv-eval/CMakeLists.txt b/examples/kv-eval/CMakeLists.txt
+new file mode 100644
+index 000000000..31c9ad27f
+--- /dev/null
++++ b/examples/kv-eval/CMakeLists.txt
+@@ -0,0 +1,4 @@
++set(TARGET llama-kv-eval)
++add_executable(${TARGET} kv-eval.cpp)
++target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
++target_compile_features(${TARGET} PRIVATE cxx_std_17)
+diff --git a/examples/kv-eval/kv-eval.cpp b/examples/kv-eval/kv-eval.cpp
+new file mode 100644
+index 000000000..d61c5442a
+--- /dev/null
++++ b/examples/kv-eval/kv-eval.cpp
+@@ -0,0 +1,258 @@
++// Research tool: long-context next-token scores that can be compared token by token between two K/V cache types.
++//
++// The text is cut into chunks of -c tokens. Each chunk is decoded from an empty cache and the last KV_EVAL_SCORE
++// positions are scored. A reference run stores, per scored position, the log-probability of the true next token and
++// its top-K tokens. A test run given that file (KV_EVAL_REF) stores its own log-probabilities of the same K tokens,
++// so that KL(reference || test) can be computed over the reference's top-K plus one lumped tail term.
++//
++//   llama-kv-eval -m model.gguf -f text.txt -c 32768 -b 512 -ub 256 -ctk f16 -ctv f16
++//   env KV_EVAL_OUT     output file (required)
++//       KV_EVAL_REF     reference file written by an earlier run
++//       KV_EVAL_SCORE   scored positions at the end of each chunk (default: half the chunk)
++//       KV_EVAL_CHUNKS  number of chunks (default: as many as the text holds)
++//       KV_EVAL_OFFSET  first token of the text to use (default 0)
++//       KV_EVAL_TOPK    K (default 32, taken from the reference when one is given)
++//       KV_EVAL_SBATCH  tokens per decode call in the scored part (default 64, bounds the logits buffer)
++//
++// File: int32 magic 'KVE1', n_chunks, n_score, K, n_ctx; then per scored position
++//       int32 true_id, float lp_true, int32 top1_id, K x (int32 id, float lp).
++
++#include "arg.h"
++#include "common.h"
++#include "log.h"
++#include "llama.h"
++
++#include <algorithm>
++#include <atomic>
++#include <clocale>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <thread>
++#include <vector>
++
++static int env_int(const char * name, int def) {
++    const char * v = getenv(name);
++    return v ? atoi(v) : def;
++}
++
++struct pos_rec {
++    int32_t true_id;
++    float   lp_true;
++    int32_t top1_id;
++};
++
++int main(int argc, char ** argv) {
++    std::setlocale(LC_NUMERIC, "C");
++
++    common_params params;
++    common_init();
++    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_PERPLEXITY)) {
++        return 1;
++    }
++
++    const char * out_path = getenv("KV_EVAL_OUT");
++    const char * ref_path = getenv("KV_EVAL_REF");
++    if (!out_path) {
++        LOG_ERR("kv-eval: set KV_EVAL_OUT\n");
++        return 1;
++    }
++
++    llama_backend_init();
++    llama_numa_init(params.numa);
++    params.warmup = false;
++
++    auto llama_init = common_init_from_params(params);
++    auto * model = llama_init->model();
++    auto * ctx   = llama_init->context();
++    if (model == nullptr || ctx == nullptr) {
++        LOG_ERR("kv-eval: failed to init\n");
++        return 1;
++    }
++
++    const llama_vocab * vocab = llama_model_get_vocab(model);
++    const int n_vocab = llama_vocab_n_tokens(vocab);
++    const int n_ctx   = llama_n_ctx(ctx);
++    const int n_batch = params.n_batch;
++
++    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, llama_vocab_get_add_bos(vocab), true);
++
++    const int offset   = env_int("KV_EVAL_OFFSET", 0);
++    int       n_score  = env_int("KV_EVAL_SCORE", n_ctx/2);
++    int       n_chunks = env_int("KV_EVAL_CHUNKS", 0);
++    int       K        = env_int("KV_EVAL_TOPK", 32);
++    const int sbatch   = std::max(1, std::min(n_batch, env_int("KV_EVAL_SBATCH", 64)));
++
++    const int n_avail = ((int) tokens.size() - offset) / n_ctx;
++    if (n_chunks <= 0 || n_chunks > n_avail) {
++        n_chunks = n_avail;
++    }
++    if (n_chunks < 1) {
++        LOG_ERR("kv-eval: the text has %zu tokens, one chunk needs %d\n", tokens.size(), n_ctx);
++        return 1;
++    }
++    n_score = std::min(n_score, n_ctx - 1);
++
++    // reference: the ids to score
++    std::vector<int32_t> ref_ids;
++    if (ref_path) {
++        FILE * fr = fopen(ref_path, "rb");
++        if (!fr) {
++            LOG_ERR("kv-eval: cannot read %s\n", ref_path);
++            return 1;
++        }
++        int32_t h[5];
++        if (fread(h, sizeof(int32_t), 5, fr) != 5 || h[0] != 0x3145564b) {
++            LOG_ERR("kv-eval: %s is not a kv-eval file\n", ref_path);
++            return 1;
++        }
++        if (h[4] != n_ctx || h[2] != n_score || h[1] < n_chunks) {
++            LOG_ERR("kv-eval: the reference has n_ctx %d, n_score %d, %d chunks; this run has %d, %d, %d\n", h[4], h[2], h[1], n_ctx, n_score, n_chunks);
++            return 1;
++        }
++        K = h[3];
++        ref_ids.resize((size_t) n_chunks*n_score*K);
++        std::vector<char> rec(12 + (size_t) K*8);
++        for (size_t i = 0; i < (size_t) n_chunks*n_score; ++i) {
++            if (fread(rec.data(), 1, rec.size(), fr) != rec.size()) {
++                LOG_ERR("kv-eval: the reference is truncated\n");
++                return 1;
++            }
++            for (int k = 0; k < K; ++k) {
++                memcpy(&ref_ids[i*K + k], rec.data() + 12 + (size_t) k*8, sizeof(int32_t));
++            }
++        }
++        fclose(fr);
++    }
++
++    FILE * fo = fopen(out_path, "wb");
++    if (!fo) {
++        LOG_ERR("kv-eval: cannot write %s\n", out_path);
++        return 1;
++    }
++    {
++        const int32_t h[5] = { 0x3145564b, n_chunks, n_score, K, n_ctx };
++        fwrite(h, sizeof(int32_t), 5, fo);
++    }
++
++    LOG_INF("kv-eval: %zu tokens, %d chunks of %d, scoring the last %d of each, K = %d%s\n",
++            tokens.size(), n_chunks, n_ctx, n_score, K, ref_path ? " (ids from the reference)" : "");
++
++    const int n_threads = std::max(1, (int) std::thread::hardware_concurrency() - 2);
++    double nll = 0.0;
++    int64_t n_done = 0;
++
++    for (int c = 0; c < n_chunks; ++c) {
++        const int start = offset + c*n_ctx;
++        const int first = n_ctx - 1 - n_score; // first position whose logits are scored
++
++        llama_memory_clear(llama_get_memory(ctx), true);
++        const int64_t t0 = ggml_time_us();
++
++        int i = 0;
++        while (i < n_ctx - 1) {
++            const bool scored = i >= first;
++            // the unscored part ends exactly at `first`
++            const int n = scored ? std::min(sbatch, n_ctx - 1 - i) : std::min(n_batch, first - i);
++
++            common_batch batch(ctx);
++            for (int k = 0; k < n; ++k) {
++                batch.add(tokens[start + i + k], i + k, 0, scored);
++            }
++            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
++                LOG_ERR("kv-eval: decode failed at chunk %d, token %d\n", c, i);
++                return 1;
++            }
++
++            if (scored) {
++                const float * logits = llama_get_logits(ctx);
++                std::vector<pos_rec> recs(n);
++                std::vector<int32_t> ids((size_t) n*K);
++                std::vector<float>   lps((size_t) n*K);
++                std::atomic<int> next { 0 };
++                auto work = [&]() {
++                    std::vector<std::pair<float, int32_t>> top;
++                    while (true) {
++                        const int k = next.fetch_add(1);
++                        if (k >= n) {
++                            break;
++                        }
++                        const float * l = logits + (size_t) k*n_vocab;
++                        float mx = l[0];
++                        int32_t amax = 0;
++                        for (int v = 1; v < n_vocab; ++v) {
++                            if (l[v] > mx) {
++                                mx = l[v];
++                                amax = v;
++                            }
++                        }
++                        double sum = 0.0;
++                        for (int v = 0; v < n_vocab; ++v) {
++                            sum += exp((double) l[v] - mx);
++                        }
++                        const double lz = mx + log(sum);
++                        const int32_t tid = tokens[start + i + k + 1];
++                        recs[k] = { tid, (float) (l[tid] - lz), amax };
++                        if (ref_path) {
++                            const size_t r = ((size_t) c*n_score + (size_t) (i + k - first))*K;
++                            for (int j = 0; j < K; ++j) {
++                                ids[(size_t) k*K + j] = ref_ids[r + j];
++                                lps[(size_t) k*K + j] = (float) (l[ref_ids[r + j]] - lz);
++                            }
++                        } else {
++                            top.clear();
++                            // a threshold keeps the candidate list short
++                            const float thr = mx - 30.0f;
++                            for (int v = 0; v < n_vocab; ++v) {
++                                if (l[v] >= thr) {
++                                    top.emplace_back(l[v], v);
++                                }
++                            }
++                            if ((int) top.size() < K) {
++                                top.clear();
++                                for (int v = 0; v < n_vocab; ++v) {
++                                    top.emplace_back(l[v], v);
++                                }
++                            }
++                            std::partial_sort(top.begin(), top.begin() + K, top.end(),
++                                    [](const auto & a, const auto & b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
++                            for (int j = 0; j < K; ++j) {
++                                ids[(size_t) k*K + j] = top[j].second;
++                                lps[(size_t) k*K + j] = (float) (top[j].first - lz);
++                            }
++                        }
++                    }
++                };
++                std::vector<std::thread> th;
++                for (int t = 0; t < n_threads - 1; ++t) {
++                    th.emplace_back(work);
++                }
++                work();
++                for (auto & t : th) {
++                    t.join();
++                }
++                for (int k = 0; k < n; ++k) {
++                    fwrite(&recs[k].true_id, sizeof(int32_t), 1, fo);
++                    fwrite(&recs[k].lp_true, sizeof(float),   1, fo);
++                    fwrite(&recs[k].top1_id, sizeof(int32_t), 1, fo);
++                    for (int j = 0; j < K; ++j) {
++                        fwrite(&ids[(size_t) k*K + j], sizeof(int32_t), 1, fo);
++                        fwrite(&lps[(size_t) k*K + j], sizeof(float),   1, fo);
++                    }
++                    nll -= recs[k].lp_true;
++                    n_done++;
++                }
++            }
++            i += n;
++        }
++        fflush(fo);
++        LOG_INF("kv-eval: chunk %d/%d in %.1f s, running ppl %.4f over %lld tokens\n", c + 1, n_chunks,
++                (ggml_time_us() - t0)/1e6, exp(nll/n_done), (long long) n_done);
++    }
++
++    fclose(fo);
++    llama_perf_context_print(ctx);
++    llama_backend_free();
++    return 0;
++}
+-- 
+2.56.1
+

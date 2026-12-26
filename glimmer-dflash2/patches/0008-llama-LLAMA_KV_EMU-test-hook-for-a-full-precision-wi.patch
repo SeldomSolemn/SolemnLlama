@@ -1,0 +1,165 @@
+From d9e624b566fc715b5200c0786ca42631e7cd8a5d Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:16:07 -0600
+Subject: [PATCH 08/11] llama: LLAMA_KV_EMU test hook for a full-precision
+ window in the K/V cache
+
+With an F16 cache, LLAMA_KV_EMU=<k type>,<v type>,<window> replaces the rows
+of all cells older than the window by what the given cache types would hold.
+It answers how much a window of recent tokens at full precision is worth
+before any kernel reads two precisions. Not for normal use.
+---
+ src/llama-kv-cache.cpp | 80 ++++++++++++++++++++++++++++++++++++++++--
+ src/llama-kv-cache.h   | 10 ++++++
+ 2 files changed, 88 insertions(+), 2 deletions(-)
+
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 129bb6da5..3fe1bdc50 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -298,6 +298,30 @@ llama_kv_cache::llama_kv_cache(
+         n_rot_k = other->n_rot_k;
+         n_rot_v = other->n_rot_v;
+     } else {
++        // test hook: LLAMA_KV_EMU="<k type>,<v type>,<window>" with an F16 cache stores the rows of all cells
++        //   older than the window as the given cache types would hold them (see emu_requant)
++        if (const char * env_emu = getenv("LLAMA_KV_EMU"); env_emu && !is_indexer && type_k == GGML_TYPE_F16 && type_v == GGML_TYPE_F16) {
++            char name_k[32] = {0}, name_v[32] = {0};
++            unsigned window = 0;
++            if (sscanf(env_emu, "%31[^,],%31[^,],%u", name_k, name_v, &window) != 3) {
++                throw std::runtime_error("LLAMA_KV_EMU: expected <k type>,<v type>,<window>");
++            }
++            auto type_of = [](const char * name) {
++                for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
++                    const char * n = ggml_type_name((ggml_type) i);
++                    if (n && strcmp(n, name) == 0) {
++                        return (ggml_type) i;
++                    }
++                }
++                throw std::runtime_error(std::string("LLAMA_KV_EMU: unknown type ") + name);
++            };
++            emu_type_k = type_of(name_k);
++            emu_type_v = type_of(name_v);
++            emu_window = window;
++            emu        = true;
++            LLAMA_LOG_WARN("%s: LLAMA_KV_EMU: emulating K %s, V %s behind a window of %u cells\n", __func__, name_k, name_v, emu_window);
++        }
++
+         // two knobs turn the same thing off: the environment variable, for the whole process, and
+         //   the model setting, for the contexts of one model - see llama_model_set_attn_rot
+         const char * env_rot_disable = getenv("LLAMA_ATTN_ROT_DISABLE");
+@@ -311,7 +335,7 @@ llama_kv_cache::llama_kv_cache(
+         bool attn_rot_k =
+             !attn_rot_disable &&
+             n_embd_head_k_all > 0 &&
+-            ggml_is_quantized(type_k) &&
++            (ggml_is_quantized(type_k) || emu) &&
+             hparams.n_embd_head_k() % 64 == 0;
+ 
+         // always create Hadamard rotation tensors for lightning indexer keys
+@@ -322,7 +346,7 @@ llama_kv_cache::llama_kv_cache(
+         const bool attn_rot_v =
+             !attn_rot_disable &&
+             n_embd_head_v_all > 0 &&
+-            ggml_is_quantized(type_v) &&
++            (ggml_is_quantized(type_v) || emu) &&
+             hparams.n_embd_head_v() % 64 == 0;
+ 
+         if (attn_rot_k) {
+@@ -1147,6 +1171,57 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+     return res;
+ }
+ 
++void llama_kv_cache::emu_requant(const slot_info & sinfo) {
++    if (!emu || sinfo.empty()) {
++        return;
++    }
++
++    // single stream, cells handed out in order: everything before the window that ends at this ubatch is replaced
++    const uint32_t c0 = sinfo.idxs[0].front();
++    if (c0 < emu_done) {
++        emu_done = c0;
++    }
++    const uint32_t limit = c0 > emu_window ? c0 - emu_window : 0;
++    if (limit <= emu_done) {
++        return;
++    }
++
++    std::vector<ggml_fp16_t> rows;
++    std::vector<float>       f;
++    std::vector<uint8_t>     q;
++
++    auto requant = [&](ggml_tensor * t, ggml_type type) {
++        if (!t || t->type != GGML_TYPE_F16 || type == GGML_TYPE_F16) {
++            return;
++        }
++        const int64_t n     = t->ne[0];
++        const size_t  row   = n*sizeof(ggml_fp16_t);
++        const size_t  count = limit - emu_done;
++        const auto *  tt    = ggml_get_type_traits(type);
++        GGML_ASSERT(n % tt->blck_size == 0);
++
++        rows.resize(count*n);
++        f.resize(n);
++        q.resize(ggml_row_size(type, n));
++
++        ggml_backend_tensor_get(t, rows.data(), emu_done*row, count*row);
++        for (size_t c = 0; c < count; ++c) {
++            ggml_fp16_to_fp32_row(rows.data() + c*n, f.data(), n);
++            ggml_quantize_chunk(type, f.data(), q.data(), 0, 1, n, nullptr);
++            tt->to_float(q.data(), f.data(), n);
++            ggml_fp32_to_fp16_row(f.data(), rows.data() + c*n, n);
++        }
++        ggml_backend_tensor_set(t, rows.data(), emu_done*row, count*row);
++    };
++
++    for (auto & layer : layers) {
++        requant(layer.k, emu_type_k);
++        requant(layer.v, emu_type_v);
++    }
++
++    emu_done = limit;
++}
++
+ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch) {
+     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
+     if (other) {
+@@ -3194,6 +3269,7 @@ bool llama_kv_cache_context::apply() {
+         return true;
+     }
+ 
++    kv->emu_requant(sinfos[i_cur]);
+     kv->apply_ubatch(sinfos[i_cur], ubatches[i_cur]);
+     n_kv      = kv->get_n_kv(sinfos[i_cur]);
+     n_kv_rows = kv->get_n_kv_rows(ubatches[i_cur]);
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index bf14ad6f2..413e824d3 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -232,6 +232,9 @@ public:
+     // emplace the ubatch context into slot: [sinfo.idxs[0...ubatch.n_tokens - 1]]
+     void apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch);
+ 
++    // test hook, see LLAMA_KV_EMU in the constructor
++    void emu_requant(const slot_info & sinfo);
++
+     //
+     // input API
+     //
+@@ -306,6 +309,13 @@ private:
+ 
+     const bool is_indexer = false;
+ 
++    // env: LLAMA_KV_EMU (test hook)
++    bool      emu        = false;
++    ggml_type emu_type_k = GGML_TYPE_F16;
++    ggml_type emu_type_v = GGML_TYPE_F16;
++    uint32_t  emu_window = 0;
++    uint32_t  emu_done   = 0;
++
+     // env: LLAMA_ATTN_ROT_DISABLE
+     uint32_t n_rot_k = 0;
+     uint32_t n_rot_v = 0;
+-- 
+2.56.1
+

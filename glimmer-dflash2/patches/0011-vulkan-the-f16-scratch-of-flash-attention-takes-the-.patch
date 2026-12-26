@@ -1,0 +1,169 @@
+From 54e84f75aff8153fe931a0eb5958e0168b523171 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:29:54 -0600
+Subject: [PATCH 11/11] vulkan: the f16 scratch of flash attention takes the
+ rows of the K/V window's cells from the window
+
+With a K/V window bound the scratch was not used, so a long prompt was read from the quantized cache in the
+attention kernel. dequant_transpose.comp now gets the window and its cells: a row whose cell a slot holds is copied
+from the window's f16 rows, every other row is converted from the cache as before. The attention kernel then reads
+the scratch and does not look the window up.
+
+Muse Glimmer 1.5, q3_kv with the window, reading a prompt: 57,250 tokens 778 -> 970 tok/s (q8_0: 972),
+101,790 tokens 650 -> 911 tok/s (q8_0: 912). GGML_VK_FA_KV_SCRATCH_MAX_MB still caps the scratch.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 45 ++++++++++++-------
+ .../vulkan-shaders/dequant_head.glsl          |  4 ++
+ .../vulkan-shaders/dequant_transpose.comp     | 17 +++++++
+ 3 files changed, 50 insertions(+), 16 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 3d98bc511..f2d0abb22 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4152,15 +4152,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q5_0], "dequant_q5_0", dequant_q5_0_len, dequant_q5_0_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q5_1], "dequant_q5_1", dequant_q5_1_len, dequant_q5_1_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q8_0], "dequant_q8_0", dequant_q8_0_len, dequant_q8_0_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q8_0], "dequant_q8_0_transpose", dequant_q8_0_transpose_len, dequant_q8_0_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_0], "dequant_q4_0_transpose", dequant_q4_0_transpose_len, dequant_q4_0_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q5_1], "dequant_q5_1_transpose", dequant_q5_1_transpose_len, dequant_q5_1_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q5_0], "dequant_q5_0_transpose", dequant_q5_0_transpose_len, dequant_q5_0_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_1], "dequant_q4_1_transpose", dequant_q4_1_transpose_len, dequant_q4_1_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_IQ4_NL], "dequant_iq4_nl_transpose", dequant_iq4_nl_transpose_len, dequant_iq4_nl_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q2_KV], "dequant_q2_kv_transpose", dequant_q2_kv_transpose_len, dequant_q2_kv_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q3_KV], "dequant_q3_kv_transpose", dequant_q3_kv_transpose_len, dequant_q3_kv_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+-    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_KV], "dequant_q4_kv_transpose", dequant_q4_kv_transpose_len, dequant_q4_kv_transpose_data, "main", 3, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q8_0], "dequant_q8_0_transpose", dequant_q8_0_transpose_len, dequant_q8_0_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_0], "dequant_q4_0_transpose", dequant_q4_0_transpose_len, dequant_q4_0_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q5_1], "dequant_q5_1_transpose", dequant_q5_1_transpose_len, dequant_q5_1_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q5_0], "dequant_q5_0_transpose", dequant_q5_0_transpose_len, dequant_q5_0_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_1], "dequant_q4_1_transpose", dequant_q4_1_transpose_len, dequant_q4_1_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_IQ4_NL], "dequant_iq4_nl_transpose", dequant_iq4_nl_transpose_len, dequant_iq4_nl_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q2_KV], "dequant_q2_kv_transpose", dequant_q2_kv_transpose_len, dequant_q2_kv_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q3_KV], "dequant_q3_kv_transpose", dequant_q3_kv_transpose_len, dequant_q3_kv_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q4_KV], "dequant_q4_kv_transpose", dequant_q4_kv_transpose_len, dequant_q4_kv_transpose_data, "main", 5, 7 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q2_K], "dequant_q2_k", dequant_q2_k_len, dequant_q2_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 64, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q3_K], "dequant_q3_k", dequant_q3_k_len, dequant_q3_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 64, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q4_K], "dequant_q4_k", dequant_q4_k_len, dequant_q4_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 32, 1, 1}, {}, 1);
+@@ -11155,7 +11155,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+                                   v->nb[1] != (uint64_t)HSV * ggml_type_size(v->type)) &&
+                                  (HSK % 8) == 0 && (HSV % 8) == 0);
+     // if row lists would read each quantized cache cell 4+ times on average, dequantize the whole cache instead
+-    const bool dequant_cache = kv_rows && !rows_compact && k_quant && v_quant && !kv_win &&
++    const bool dequant_cache = kv_rows && !rows_compact && k_quant && v_quant &&
+                                (uint64_t)neq3 * std::min<int64_t>(KV, nek1) >= 4 * (uint64_t)nek1 * nek3;
+     // rows per head in the f16 scratch
+     const uint32_t kv_scratch_rows = dequant_cache ? (uint32_t)nek1 : KV;
+@@ -11181,7 +11181,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
+     // Query reuse must cover the conversion and synchronization cost.
+     const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
+-    const bool use_dequant_kv = !kv_win && (dequant_cache || (((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64)) &&
++    // with a K/V window the conversion pass takes the rows of the window's cells from it (dequant_transpose.comp)
++    const bool use_dequant_kv = (!kv_win || !kv_raw_strided) && (dequant_cache || (((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64)) &&
+                                 is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
+                                 k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
+                                 k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
+@@ -11660,10 +11661,22 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             const uint32_t n_kv_cache = compact_kv ? (uint32_t)nek1 : 0;
+             // n_cols = 1 keeps the cache's cell-major layout
+             const uint32_t n_cols = compact_cell_major ? 1 : kv_scratch_rows;
+-            { const std::vector<uint32_t> pc = { HSK, (uint32_t)nek2, n_cols, n_kv_cache, (uint32_t)k_nel };
+-              ggml_vk_dispatch_pipeline(ctx, subctx, pack_k, { k_buf, k_dst, indices_buf }, pc, { (uint32_t)k_nel, 1, 1 }); }
+-            { const std::vector<uint32_t> pc = { HSV, (uint32_t)nev2, n_cols, n_kv_cache, (uint32_t)v_nel };
+-              ggml_vk_dispatch_pipeline(ctx, subctx, pack_v, { v_buf, v_dst, indices_buf }, pc, { (uint32_t)v_nel, 1, 1 }); }
++            if (kv_raw_strided) {
++                { const std::vector<uint32_t> pc = { HSK, (uint32_t)nek2, n_cols, n_kv_cache, (uint32_t)k_nel };
++                  ggml_vk_dispatch_pipeline(ctx, subctx, pack_k, { k_buf, k_dst, indices_buf }, pc, { (uint32_t)k_nel, 1, 1 }); }
++                { const std::vector<uint32_t> pc = { HSV, (uint32_t)nev2, n_cols, n_kv_cache, (uint32_t)v_nel };
++                  ggml_vk_dispatch_pipeline(ctx, subctx, pack_v, { v_buf, v_dst, indices_buf }, pc, { (uint32_t)v_nel, 1, 1 }); }
++            } else {
++                // K/V window: as in the flash attention shaders, only the K/V cache types read it. Its rows are
++                // HSK * heads values of K per slot (and one spare slot), then the same of V.
++                auto is_kv_type = [](ggml_type t) { return t == GGML_TYPE_Q2_KV || t == GGML_TYPE_Q3_KV || t == GGML_TYPE_Q4_KV; };
++                const uint32_t n_win       = kv_win ? (uint32_t)(ggml_nelements(kv_win_cells) - 2) : 0;
++                const uint32_t win_plane_v = (n_win + 1) * HSK * (uint32_t)nek2;
++                { const std::vector<uint32_t> pc = { HSK, (uint32_t)nek2, n_cols, n_kv_cache, (uint32_t)k_nel, is_kv_type(k->type) ? n_win : 0, 0 };
++                  ggml_vk_dispatch_pipeline(ctx, subctx, pack_k, { k_buf, k_dst, indices_buf, kv_win_buf, kv_win_cells_buf }, pc, { (uint32_t)k_nel, 1, 1 }); }
++                { const std::vector<uint32_t> pc = { HSV, (uint32_t)nev2, n_cols, n_kv_cache, (uint32_t)v_nel, is_kv_type(v->type) ? n_win : 0, win_plane_v };
++                  ggml_vk_dispatch_pipeline(ctx, subctx, pack_v, { v_buf, v_dst, indices_buf, kv_win_buf, kv_win_cells_buf }, pc, { (uint32_t)v_nel, 1, 1 }); }
++            }
+         }
+         ggml_vk_sync_buffers(ctx, subctx);
+         k_buf = k_dst;
+@@ -11671,7 +11684,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     }
+ 
+     uint32_t mask_n_head_log2 = ((sinks != nullptr) << 24) | n_head_log2;
+-    if (kv_win) {
++    if (kv_win && !use_dequant_kv) {
+         // bit 25: K/V window, bits 26..30: log2 of its slot count (the slots are followed by two bounds)
+         uint32_t n_win_log2 = 0;
+         while ((int64_t(1) << n_win_log2) < ggml_nelements(kv_win_cells) - 2) {
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_head.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_head.glsl
+index addceafad..d3125e35e 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_head.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_head.glsl
+@@ -8,6 +8,10 @@ layout (push_constant) uniform parameter
+     uint stride_a;
+     uint stride_b;
+     uint nel;
++#ifdef DEQUANT_KV_WINDOW
++    uint n_win;     // slots of the K/V window (a power of two), 0: no window
++    uint win_plane; // first element of this tensor's rows in the window
++#endif
+ } p;
+ 
+ #include "types.glsl"
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_transpose.comp b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_transpose.comp
+index 3c76c3c23..1ffe358f7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_transpose.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_transpose.comp
+@@ -1,5 +1,8 @@
+ #version 450
+ 
++// the scratch of flash attention: with a K/V window (ggml_flash_attn_ext_set_kv_window) the cells that its slots hold
++// are copied from its f16 rows, the others are converted from the cache
++#define DEQUANT_KV_WINDOW
+ #include "dequant_head.glsl"
+ 
+ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+@@ -13,6 +16,8 @@ layout (binding = 0) readonly buffer A_PACKED32 {A_TYPE_PACKED32 data_a_packed32
+ #endif
+ layout (binding = 1) writeonly buffer D {uvec4 data_b[];};
+ layout (binding = 2) readonly buffer R {int data_rows[];};
++layout (binding = 3) readonly buffer W {uvec4 data_win[];};
++layout (binding = 4) readonly buffer WC {int data_win_cells[];};
+ 
+ // dequantize4()/get_dm() are the shared per-type callbacks. Include after the
+ // SSBO declarations so they can see data_a/data_a_packed16/data_a_packed32.
+@@ -50,6 +55,8 @@ void main() {
+                          + (e0 / (HS * NH * KVn)) * (HS * KVn * NH);
+ 
+         uint ib = e0 / QUANT_K;
++        // the cache cell of this row (a window goes with a single stream)
++        uint cell = (e0 / (HS * NH)) % KVn;
+         // A nonzero stride_b is the size of the shared cache for row-list gathers.
+         if (p.stride_b != 0) {
+             const uint row = uint(data_rows[e0 / (HS * NH)]);
+@@ -58,6 +65,16 @@ void main() {
+                 continue;
+             }
+             ib = row * blocks_per_row + ib % blocks_per_row;
++            cell = row;
++        }
++
++        if (p.n_win != 0u) {
++            // a row of the window is HS * NH f16 values, a multiple of 8 like the plane, so the 8 values are one 16-byte load
++            const uint slot = cell & (p.n_win - 1u);
++            if (uint(data_win_cells[slot]) == cell) {
++                data_b[b_idx / VALUES_PER_INVOCATION] = data_win[(p.win_plane + slot * (HS * NH) + e0 % (HS * NH)) / VALUES_PER_INVOCATION];
++                continue;
++            }
+         }
+ 
+         const vec2 dm = get_dm(ib, 0);
+-- 
+2.56.1
+

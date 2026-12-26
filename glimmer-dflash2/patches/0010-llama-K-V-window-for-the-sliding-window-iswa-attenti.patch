@@ -1,0 +1,242 @@
+From a5bcbca7b0d5aea6fb9ea323fc4feacbd2e19c42 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:29:54 -0600
+Subject: [PATCH 10/11] llama: K/V window for the sliding-window (iswa)
+ attention inputs, the sliding-window cache stays q8_0
+
+The window of the K/V cache types below 4 bits (LLAMA_KV_WINDOW) was wired into the plain and the hybrid attention
+inputs only. The iswa inputs (plain and hybrid) now build and set the window inputs of both caches, and the iswa
+attention writes and reads the window for every layer that stores its own K and V.
+
+The sliding-window cache of an iswa model holds n_swa + n_ubatch cells whatever the context, and all of them are
+recent. Beside a main cache of q2_kv/q3_kv/q4_kv it stores q8_0 (not with --swa-full). LLAMA_KV_TYPE_SWA names
+another type ("main": the types of the main cache), LLAMA_KV_WINDOW_SWA sets the window of such a cache.
+
+Muse Glimmer 1.5 (39 sliding-window layers, 13 global ones), llama-kv-eval against an F16 cache, 3 chunks of 16,384
+tokens of prose / of code, difference of the mean negative log-likelihood:
+  q8_0                                        -0.0012 / -0.0004
+  q3_kv, sliding-window cache q3_kv           +0.0377 / +0.0315
+  the same with a window of 1,024 cells there +0.0042 / +0.0090
+  q3_kv, sliding-window cache q8_0            +0.0050 / +0.0050
+---
+ src/llama-graph.cpp         | 51 ++++++++++++++++++++++++++++++++++++-
+ src/llama-graph.h           | 11 ++++++++
+ src/llama-kv-cache-iswa.cpp | 43 ++++++++++++++++++++++++++++++-
+ src/llama-kv-cache.cpp      |  3 ++-
+ 4 files changed, 105 insertions(+), 3 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index a2b9aa6db..7149d2f2d 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -889,6 +889,29 @@ bool llm_graph_input_attn_k_dsa_iswa::can_reuse(const llm_graph_params & params)
+     return res;
+ }
+ 
++void llm_graph_input_attn_kv_iswa::build_input_win(ggml_context * ctx, const llama_ubatch & ubatch) {
++    if (!cparams.flash_attn || cparams.training) {
++        return;
++    }
++
++    mctx->get_base()->build_input_win(ctx, ubatch, self_win_idxs,     self_win_cells);
++    mctx->get_swa ()->build_input_win(ctx, ubatch, self_win_idxs_swa, self_win_cells_swa);
++
++    if (self_win_idxs_swa) {
++        ggml_set_name(self_win_idxs_swa,  "attn_inp_win_idxs_swa");
++        ggml_set_name(self_win_cells_swa, "attn_inp_win_cells_swa");
++    }
++}
++
++void llm_graph_input_attn_kv_iswa::set_input_win(const llama_kv_cache_iswa_context * mctx_iswa, const llama_ubatch * ubatch) const {
++    if (self_win_idxs && self_win_idxs->buffer && self_win_cells && self_win_cells->buffer) {
++        mctx_iswa->get_base()->set_input_win(self_win_idxs, self_win_cells, ubatch);
++    }
++    if (self_win_idxs_swa && self_win_idxs_swa->buffer && self_win_cells_swa && self_win_cells_swa->buffer) {
++        mctx_iswa->get_swa()->set_input_win(self_win_idxs_swa, self_win_cells_swa, ubatch);
++    }
++}
++
+ void llm_graph_input_attn_kv_iswa::set_input(const llama_ubatch * ubatch) {
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (self_k_idxs && self_k_idxs->buffer) {
+@@ -898,6 +921,8 @@ void llm_graph_input_attn_kv_iswa::set_input(const llama_ubatch * ubatch) {
+         }
+     }
+ 
++    set_input_win(mctx, ubatch);
++
+     // the kq mask guards on its own buffer: shared cells leave idxs unbacked while the mask stays live
+     mctx->get_base()->set_input_attn_mask(self_attn_mask, ubatch, cparams.causal_attn);
+ 
+@@ -1419,6 +1444,8 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
+ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
+     const auto * attn_ctx = mctx->get_attn();
+ 
++    inp_attn->set_input_win(attn_ctx, ubatch);
++
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         attn_ctx->get_base()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+@@ -1493,6 +1520,8 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch) {
+     const auto * attn_ctx = mctx->get_attn();
+ 
++    inp_attn->set_input_win(attn_ctx, ubatch);
++
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         attn_ctx->get_base()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+@@ -3971,8 +4000,22 @@ static ggml_tensor * build_attn_iswa_impl(
+     ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+ 
++    // K/V window: the rows of the batch are kept as F16 too and attention reads them from there
++    // only for a layer that stores its own K and V here, so that every row the window claims was written by this graph
++    ggml_tensor * kv_win       = nullptr;
++    ggml_tensor * kv_win_cells = nullptr;
++    if (!use_kv_cur && store_kv && k_cur && v_cur) {
++        ggml_tensor * win_idxs  = is_swa ? inp->self_win_idxs_swa  : inp->self_win_idxs;
++        ggml_tensor * win_cells = is_swa ? inp->self_win_cells_swa : inp->self_win_cells;
++
++        if (win_idxs && win_cells && (kv_win = mctx_cur->get_win(il)) != nullptr) {
++            mctx_cur->cpy_win(ctx0, gf, k_cur, v_cur, win_idxs, il);
++            kv_win_cells = win_cells;
++        }
++    }
++
+     ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il,
+-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il), kv_win, kv_win_cells);
+     gctx.cb(cur, "kqv_out", il);
+ 
+     if (v_rot) {
+@@ -4240,6 +4283,8 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+         inp->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, mctx_cur->get_swa(), ubatch, cparams);
+     }
+ 
++    inp->build_input_win(ctx0, ubatch);
++
+     inp->self_k_rot = mctx_cur->get_base()->get_k_rot();
+     inp->self_v_rot = mctx_cur->get_base()->get_v_rot();
+ 
+@@ -4593,6 +4638,8 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
+         inp_attn->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
+     }
+ 
++    inp_attn->build_input_win(ctx0, ubatch);
++
+     inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
+     inp_attn->self_v_rot = attn_ctx->get_base()->get_v_rot();
+ 
+@@ -4630,6 +4677,8 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+         inp_attn->self_attn_mask_swa.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
+     }
+ 
++    inp_attn->build_input_win(ctx0, ubatch);
++
+     inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
+     inp_attn->self_v_rot = attn_ctx->get_base()->get_v_rot();
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index b24c31692..4f8c483d7 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -601,6 +601,17 @@ public:
+     ggml_tensor * self_k_idxs_swa = nullptr; // I64 [n_batch]
+     ggml_tensor * self_v_idxs_swa = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
+ 
++    // K/V window of each cache (see llama_kv_cache::build_input_win), null where the cache has none
++    ggml_tensor * self_win_idxs      = nullptr; // I64 [n_batch]
++    ggml_tensor * self_win_cells     = nullptr; // I32 [n_win + 2]
++    ggml_tensor * self_win_idxs_swa  = nullptr; // I64 [n_batch]
++    ggml_tensor * self_win_cells_swa = nullptr; // I32 [n_win_swa + 2]
++
++    // builds the window inputs of both caches
++    void build_input_win(ggml_context * ctx, const llama_ubatch & ubatch);
++    // sets them. the window takes the cells of the batch only when the graph writes their rows into it and reads them
++    void set_input_win(const llama_kv_cache_iswa_context * mctx_iswa, const llama_ubatch * ubatch) const;
++
+     llm_attn_mask self_attn_mask;
+     llm_attn_mask self_attn_mask_swa;
+ 
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 8ce8e0165..100cec2dd 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -6,6 +6,10 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
++#include <string>
+ 
+ //
+ // llama_kv_cache_iswa
+@@ -97,10 +101,47 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+             v_trans, offload, unified, size_base, n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share);
+ 
++    // The sliding-window cache holds n_swa + n_ubatch cells whatever the context, and every one of them is recent.
++    // The K/V types below 4 bits save little there and cost the most, so beside a main cache of those types it
++    // stores q8_0. LLAMA_KV_TYPE_SWA names another type for its K and V ("main": the types of the main cache).
++    ggml_type type_k_swa = type_k;
++    ggml_type type_v_swa = type_v;
++    {
++        auto is_kv_type = [](ggml_type t) { return t == GGML_TYPE_Q2_KV || t == GGML_TYPE_Q3_KV || t == GGML_TYPE_Q4_KV; };
++        if (is_kv_type(type_k) && !swa_full) {
++            type_k_swa = GGML_TYPE_Q8_0;
++        }
++        if (is_kv_type(type_v) && !swa_full) {
++            type_v_swa = GGML_TYPE_Q8_0;
++        }
++        if (const char * env = getenv("LLAMA_KV_TYPE_SWA"); env && (is_kv_type(type_k) || is_kv_type(type_v))) {
++            if (strcmp(env, "main") == 0) {
++                type_k_swa = type_k;
++                type_v_swa = type_v;
++            } else {
++                ggml_type type_env = GGML_TYPE_COUNT;
++                for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
++                    const char * name = ggml_type_name((ggml_type) i);
++                    if (name && strcmp(name, env) == 0) {
++                        type_env = (ggml_type) i;
++                    }
++                }
++                if (type_env == GGML_TYPE_COUNT) {
++                    throw std::runtime_error(std::string("LLAMA_KV_TYPE_SWA: unknown type ") + env);
++                }
++                type_k_swa = type_env;
++                type_v_swa = type_env;
++            }
++        }
++    }
++
+     LLAMA_LOG_INFO("%s: creating     SWA KV cache, size = %u cells\n", __func__, size_swa);
++    if (type_k_swa != type_k || type_v_swa != type_v) {
++        LLAMA_LOG_INFO("%s: the SWA KV cache stores K as %s and V as %s\n", __func__, ggml_type_name(type_k_swa), ggml_type_name(type_v_swa));
++    }
+ 
+     kv_swa = std::make_unique<llama_kv_cache>(
+-            model, no_alloc, hparams, type_k, type_v,
++            model, no_alloc, hparams, type_k_swa, type_v_swa,
+             v_trans, offload, unified, size_swa, n_seq_max,
+             hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
+ }
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 5fcea8968..39fcabc23 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -105,7 +105,8 @@ llama_kv_cache::llama_kv_cache(
+         if (is_kv_type(type_k) && is_kv_type(type_v) && !v_trans && n_stream == 1 && !is_indexer && !other) {
+             // 1/32 of the cache, between 1024 and 4096 cells: a larger window only measured better from about 131k cells on
+             uint32_t want = std::min<uint32_t>(std::max<uint32_t>(kv_size/32, 1024), 4096);
+-            if (const char * env = getenv("LLAMA_KV_WINDOW")) {
++            // a sliding-window cache of these types (LLAMA_KV_TYPE_SWA, --swa-full) has a setting of its own
++            if (const char * env = getenv(swa_type != LLAMA_SWA_TYPE_NONE ? "LLAMA_KV_WINDOW_SWA" : "LLAMA_KV_WINDOW")) {
+                 want = (uint32_t) std::max(0, atoi(env));
+             }
+             // a power of two, not larger than the cache
+-- 
+2.56.1
+
