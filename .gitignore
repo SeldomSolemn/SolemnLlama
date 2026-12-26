@@ -2,3 +2,6 @@ build/
 *.log
 __pycache__/
 bench/speed2/logs/
+bench/kv-offload/data/
+bench/kv-offload/eval/
+bench/kv-offload/run/logs/

@@ -1,0 +1,12 @@
+# run/statetest.sh off pinned (in queue-b): 16,384 context, q3_kv, no drafting, window off
+off: saved 6039 tokens, 219.5 MiB (38118 bytes per token); restored 6039 tokens
+off: live run evaluated 1 prompt tokens, restored run 1
+off: tokens equal: True (40/40 the same); log-probabilities identical: True; largest difference 0, mean 0
+off: IDENTICAL
+pinned: saved 6039 tokens, 219.5 MiB (38118 bytes per token); restored 6039 tokens
+pinned: live run evaluated 1 prompt tokens, restored run 1
+pinned: tokens equal: True (40/40 the same); log-probabilities identical: True; largest difference 0, mean 0
+pinned: IDENTICAL
+
+# run/tbo.sh: test-backend-ops -b Vulkan0 -o FLASH_ATTN_EXT,LIGHTNING_INDEXER,SET_ROWS,GET_ROWS,CPY
+OK 8668, FAIL 0, not supported 1012
