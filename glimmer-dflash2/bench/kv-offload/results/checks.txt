@@ -1,0 +1,15 @@
+# run/statetest.sh off pinned: 16,384 context, q3_kv, no drafting, window off (WIN=0)
+off: saved 6039 tokens, 140.1 MiB (24318 bytes per token); restored 6039 tokens
+off: live run evaluated 1 prompt tokens, restored run 1
+off: tokens equal: True (40/40 the same); log-probabilities identical: False; largest difference 0.148, mean 0.0183
+off: CLOSE
+pinned: saved 6039 tokens, 140.1 MiB (24318 bytes per token); restored 6039 tokens
+pinned: live run evaluated 1 prompt tokens, restored run 1
+pinned: tokens equal: True (40/40 the same); log-probabilities identical: False; largest difference 0.148, mean 0.0183
+pinned: CLOSE
+
+# run/tbo.sh: test-backend-ops -b Vulkan0 -o FLASH_ATTN_EXT,SET_ROWS,GET_ROWS,CPY
+OK 8272, FAIL 0, not supported 988
+
+# git am of glimmer-dflash2/patches/0001-0012 on 6a72ead81, then git diff against the branch that was built
+0 lines differ

@@ -1,0 +1,172 @@
+# What the queues printed (run/queue-a.sh to queue-e.sh), without the lines of clear.sh and gpu.sh.
+# queue-b was stopped by hand after its first round; queue-c ran the rest of it.
+
+## queue-a
+A-off-64k-d            mode off draft drafter ctx 65536: card VRAM 1474 -> 15414 MiB (server adds 13940), system memory on the card 87 -> 161 MiB
+A-off-64k-d: document of 1631 paragraphs, 56616 tokens before the request, 8 facts
+A-off-64k-d: chat 56.5 tok/s (37.79 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+A-off-64k-d: code 81.8 tok/s (37.94 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+A-off-64k-d: document 56784 tokens at 951 tok/s | then 54.7 / 59.6 tok/s (43.17 ms per pass, 2.46 tokens per pass, kept 0.28) | facts 8/8
+A-off-64k-d: server VRAM 14054 MiB after load, 14151 after the short requests, peak 14206 | system memory on the card 82 -> peak 192 MiB | RSS 931 -> peak 1625 MiB | RAM available 16896 -> lowest 15987 MiB | card peak 15791 MiB VRAM, 298 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.35 (others 0.61)
+    Vulkan0 KV buffer size =   195.01 MiB
+    F16 window of the last 2048 cells:   26.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+A-pin-64k-d            mode pinned draft drafter ctx 65536: card VRAM 1041 -> 14925 MiB (server adds 13884), system memory on the card 51 -> 302 MiB
+A-pin-64k-d: document of 1631 paragraphs, 56616 tokens before the request, 8 facts
+A-pin-64k-d: chat 58.9 tok/s (36.21 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+A-pin-64k-d: code 86.0 tok/s (36.08 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+A-pin-64k-d: document 56784 tokens at 956 tok/s | then 48.8 / 53.2 tok/s (48.37 ms per pass, 2.46 tokens per pass, kept 0.28) | facts 8/8
+A-pin-64k-d: server VRAM 13884 MiB after load, 13981 after the short requests, peak 14036 | system memory on the card 252 -> peak 362 MiB | RSS 925 -> peak 1653 MiB | RAM available 18934 -> lowest 18136 MiB | card peak 15078 MiB VRAM, 411 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.34 (others 0.07)
+    Vulkan0 KV buffer size =    26.01 MiB
+    Vulkan0_Sysmem KV buffer size =   169.00 MiB (system memory read in place by the device)
+    F16 window of the last 2048 cells:   26.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+
+## queue-b
+B-off-256k-d           mode off draft drafter ctx 262144: card VRAM 1026 -> 15724 MiB (server adds 14698), system memory on the card 51 -> 228 MiB
+B-off-256k-d: document of 6595 paragraphs, 243522 tokens before the request, 8 facts
+B-off-256k-d: chat 58.9 tok/s (36.24 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+B-off-256k-d: code 85.8 tok/s (36.17 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+B-off-256k-d: document 243690 tokens at 524 tok/s | then 37.8 / 38.5 tok/s (60.43 ms per pass, 2.31 tokens per pass, kept 0.27) | facts 8/8
+B-off-256k-d: server VRAM 14683 MiB after load, 14780 after the short requests, peak 14877 | system memory on the card 178 -> peak 550 MiB | RSS 1045 -> peak 1986 MiB | RAM available 19101 -> lowest 17461 MiB | card peak 15975 MiB VRAM, 632 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.32 (others 0.86)
+    Vulkan0 KV buffer size =   728.01 MiB
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+
+## queue-c
+B-pin-256k-d           mode pinned draft drafter ctx 262144: card VRAM 1006 -> 14977 MiB (server adds 13971), system memory on the card 59 -> 913 MiB
+B-pin-256k-d: document of 6595 paragraphs, 243522 tokens before the request, 8 facts
+B-pin-256k-d: chat 58.3 tok/s (36.61 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+B-pin-256k-d: code 84.7 tok/s (36.62 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+B-pin-256k-d: document 243690 tokens at 723 tok/s | then 26.0 / 26.5 tok/s (87.78 ms per pass, 2.31 tokens per pass, kept 0.27) | facts 8/8
+B-pin-256k-d: server VRAM 14008 MiB after load, 14104 after the short requests, peak 14336 | system memory on the card 855 -> peak 988 MiB | RSS 1021 -> peak 1896 MiB | RAM available 18140 -> lowest 17214 MiB | card peak 15338 MiB VRAM, 1037 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.34 (others 0.08)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =   676.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+B-off-128k-d           mode off draft drafter ctx 131072: card VRAM 1002 -> 15283 MiB (server adds 14281), system memory on the card 49 -> 162 MiB
+B-off-128k-d: document of 3024 paragraphs, 119480 tokens before the request, 8 facts
+B-off-128k-d: chat 59.1 tok/s (36.09 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+B-off-128k-d: code 85.8 tok/s (36.16 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+B-off-128k-d: document 119648 tokens at 891 tok/s | then 52.6 / 44.7 tok/s (49.28 ms per pass, 2.38 tokens per pass, kept 0.27) | facts 8/8
+B-off-128k-d: server VRAM 14281 MiB after load, 14378 after the short requests, peak 14497 | system memory on the card 114 -> peak 231 MiB | RSS 971 -> peak 1795 MiB | RAM available 19018 -> lowest 17839 MiB | card peak 15653 MiB VRAM, 317 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.35 (others 0.09)
+    Vulkan0 KV buffer size =   390.01 MiB
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+B-pin-128k-d           mode pinned draft drafter ctx 131072: card VRAM 1156 -> 15098 MiB (server adds 13942), system memory on the card 87 -> 539 MiB
+B-pin-128k-d: document of 3024 paragraphs, 119480 tokens before the request, 8 facts
+B-pin-128k-d: chat 59.4 tok/s (35.92 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+B-pin-128k-d: code 86.4 tok/s (35.89 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+B-pin-128k-d: document 119648 tokens at 866 tok/s | then 42.4 / 36.1 tok/s (61.08 ms per pass, 2.38 tokens per pass, kept 0.27) | facts 8/8
+B-pin-128k-d: server VRAM 13942 MiB after load, 14039 after the short requests, peak 14158 | system memory on the card 453 -> peak 570 MiB | RSS 971 -> peak 1795 MiB | RAM available 18326 -> lowest 17470 MiB | card peak 15314 MiB VRAM, 656 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.34 (others 0.08)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =   338.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+B-off-256k-n           mode off draft ngram ctx 262144: card VRAM 1156 -> 14857 MiB (server adds 13701), system memory on the card 87 -> 412 MiB
+B-off-256k-n: document of 6595 paragraphs, 243522 tokens before the request, 8 facts
+B-off-256k-n: chat 41.2 tok/s (24.35 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-off-256k-n: code 42.3 tok/s (24.47 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-off-256k-n: document 243690 tokens at 742 tok/s | then 33.7 / 33.7 tok/s (29.67 ms per pass, 1.00 tokens per pass, kept 0.00) | facts 8/8
+B-off-256k-n: server VRAM 13701 MiB after load, 13761 after the short requests, peak 14002 | system memory on the card 326 -> peak 417 MiB | RSS 948 -> peak 1677 MiB | RAM available 18456 -> lowest 17764 MiB | card peak 15162 MiB VRAM, 517 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.31 (others 0.08)
+    Vulkan0 KV buffer size =   728.01 MiB
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+B-pin-256k-n           mode pinned draft ngram ctx 262144: card VRAM 1160 -> 14184 MiB (server adds 13024), system memory on the card 101 -> 1103 MiB
+B-pin-256k-n: document of 6595 paragraphs, 243522 tokens before the request, 8 facts
+B-pin-256k-n: chat 41.1 tok/s (24.39 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-pin-256k-n: code 42.2 tok/s (24.50 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-pin-256k-n: document 243690 tokens at 725 tok/s | then 13.5 / 13.5 tok/s (74.03 ms per pass, 1.00 tokens per pass, kept 0.00) | facts 8/8
+B-pin-256k-n: server VRAM 13025 MiB after load, 13085 after the short requests, peak 13326 | system memory on the card 1003 -> peak 1094 MiB | RSS 948 -> peak 1668 MiB | RAM available 17568 -> lowest 17056 MiB | card peak 14486 MiB VRAM, 1194 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.30 (others 0.08)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =   676.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+B-off-128k-n           mode off draft ngram ctx 131072: card VRAM 1160 -> 14395 MiB (server adds 13235), system memory on the card 101 -> 298 MiB
+B-off-128k-n: document of 3024 paragraphs, 119480 tokens before the request, 8 facts
+B-off-128k-n: chat 41.2 tok/s (24.36 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-off-128k-n: code 42.3 tok/s (24.46 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-off-128k-n: document 119648 tokens at 901 tok/s | then 36.5 / 36.0 tok/s (27.69 ms per pass, 1.00 tokens per pass, kept 0.03) | facts 8/8
+B-off-128k-n: server VRAM 13235 MiB after load, 13295 after the short requests, peak 13424 | system memory on the card 198 -> peak 289 MiB | RSS 873 -> peak 1438 MiB | RAM available 18706 -> lowest 17932 MiB | card peak 14584 MiB VRAM, 389 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.31 (others 0.07)
+    Vulkan0 KV buffer size =   390.01 MiB
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+B-pin-128k-n           mode pinned draft ngram ctx 131072: card VRAM 1160 -> 14056 MiB (server adds 12896), system memory on the card 101 -> 637 MiB
+B-pin-128k-n: document of 3024 paragraphs, 119480 tokens before the request, 8 facts
+B-pin-128k-n: chat 41.1 tok/s (24.38 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-pin-128k-n: code 42.3 tok/s (24.49 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-pin-128k-n: document 119648 tokens at 888 tok/s | then 20.7 / 20.7 tok/s (48.51 ms per pass, 1.00 tokens per pass, kept 0.03) | facts 8/8
+B-pin-128k-n: server VRAM 12896 MiB after load, 12956 after the short requests, peak 13085 | system memory on the card 537 -> peak 628 MiB | RSS 873 -> peak 1437 MiB | RAM available 18374 -> lowest 17755 MiB | card peak 14245 MiB VRAM, 728 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.30 (others 0.08)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =   338.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+B-off-64k-n            mode off draft ngram ctx 65536: card VRAM 1160 -> 14136 MiB (server adds 12976), system memory on the card 101 -> 234 MiB
+B-off-64k-n: document of 1631 paragraphs, 56616 tokens before the request, 8 facts
+B-off-64k-n: chat 40.9 tok/s (24.53 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-off-64k-n: code 41.9 tok/s (24.69 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-off-64k-n: document 56784 tokens at 999 tok/s | then 38.4 / 38.6 tok/s (25.97 ms per pass, 1.00 tokens per pass, kept 0.00) | facts 8/8
+B-off-64k-n: server VRAM 12976 MiB after load, 13036 after the short requests, peak 13102 | system memory on the card 134 -> peak 225 MiB | RSS 835 -> peak 1325 MiB | RAM available 18816 -> lowest 18154 MiB | card peak 14228 MiB VRAM, 340 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.30 (others 0.30)
+    Vulkan0 KV buffer size =   195.01 MiB
+    F16 window of the last 2048 cells:   26.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+B-pin-64k-n            mode pinned draft ngram ctx 65536: card VRAM 999 -> 13820 MiB (server adds 12821), system memory on the card 64 -> 366 MiB
+B-pin-64k-n: document of 1631 paragraphs, 56616 tokens before the request, 8 facts
+B-pin-64k-n: chat 40.6 tok/s (24.69 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+B-pin-64k-n: code 42.0 tok/s (24.65 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+B-pin-64k-n: document 56784 tokens at 1002 tok/s | then 27.8 / 27.1 tok/s (36.43 ms per pass, 1.00 tokens per pass, kept 0.00) | facts 8/8
+B-pin-64k-n: server VRAM 12806 MiB after load, 12866 after the short requests, peak 12932 | system memory on the card 304 -> peak 395 MiB | RSS 836 -> peak 1326 MiB | RAM available 18536 -> lowest 17916 MiB | card peak 13940 MiB VRAM, 514 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.30 (others 0.10)
+    Vulkan0 KV buffer size =    26.01 MiB
+    Vulkan0_Sysmem KV buffer size =   169.00 MiB (system memory read in place by the device)
+    F16 window of the last 2048 cells:   26.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+
+## queue-d
+D-pin6-256k-d          mode pinned draft drafter ctx 262144: card VRAM 1415 -> 15771 MiB (server adds 14356), system memory on the card 61 -> 550 MiB
+D-pin6-256k-d: document of 6595 paragraphs, 243522 tokens before the request, 8 facts
+D-pin6-256k-d: chat 56.4 tok/s (37.84 ms per pass, 2.13 tokens per pass, 0.22 of drafted tokens kept)
+D-pin6-256k-d: code 81.8 tok/s (37.92 ms per pass, 3.10 tokens per pass, 0.40 of drafted tokens kept)
+D-pin6-256k-d: document 243690 tokens at 548 tok/s | then 31.3 / 31.8 tok/s (73.07 ms per pass, 2.31 tokens per pass, kept 0.27) | facts 8/8
+D-pin6-256k-d: server VRAM 14371 MiB after load, 14468 after the short requests, peak 14677 | system memory on the card 491 -> peak 863 MiB | RSS 1046 -> peak 1936 MiB | RAM available 17181 -> lowest 15911 MiB | card peak 16001 MiB VRAM, 923 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.31 (others 0.35)
+    Vulkan0 KV buffer size =   416.01 MiB
+    Vulkan0_Sysmem KV buffer size =   312.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+D-pin-524k-d-load      mode pinned draft drafter ctx 524288: card VRAM 1247 -> 15384 MiB (server adds 14137), system memory on the card 62 -> 1719 MiB
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =  1352.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+D-pin-524k-n-load      mode pinned draft ngram ctx 524288: card VRAM 1247 -> 14530 MiB (server adds 13283), system memory on the card 62 -> 1995 MiB
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =  1352.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB
+
+## queue-e
+E-pin-524k-d           mode pinned draft drafter ctx 524288: card VRAM 1338 -> 15474 MiB (server adds 14136), system memory on the card 66 -> 1719 MiB
+E-pin-524k-d: document of 13616 paragraphs, 499538 tokens before the request, 8 facts
+E-pin-524k-d: FAILED request: summary 1: HTTP Error 503: Service Unavailable   (the server was stopped by hand at 318,098 tokens: it had run over the card)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =  1352.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    46.62 MiB
+    Vulkan0 KV buffer size =    23.91 MiB
+E-pin-524k-n           mode pinned draft ngram ctx 524288: card VRAM 1314 -> 14605 MiB (server adds 13291), system memory on the card 62 -> 1995 MiB
+E-pin-524k-n: document of 13616 paragraphs, 499538 tokens before the request, 8 facts
+E-pin-524k-n: chat 38.8 tok/s (25.86 ms per pass, 1.00 tokens per pass, 0.08 of drafted tokens kept)
+E-pin-524k-n: code 40.0 tok/s (25.89 ms per pass, 1.03 tokens per pass, 0.32 of drafted tokens kept)
+E-pin-524k-n: document 499706 tokens at 549 tok/s | then 7.5 / 7.5 tok/s (133.39 ms per pass, 1.00 tokens per pass, kept 0.00) | facts 8/8
+E-pin-524k-n: server VRAM 13283 MiB after load, 13344 after the short requests, peak 13839 | system memory on the card 1935 -> peak 2026 MiB | RSS 1125 -> peak 1851 MiB | RAM available 15804 -> lowest 15090 MiB | card peak 15596 MiB VRAM, 2126 system memory | other models' VRAM 0 MiB | CPU cores during the document 0.30 (others 0.46)
+    Vulkan0 KV buffer size =    52.01 MiB
+    Vulkan0_Sysmem KV buffer size =  1352.00 MiB (system memory read in place by the device)
+    F16 window of the last 4096 cells:   52.01 MiB
+    Vulkan0 KV buffer size =    51.80 MiB

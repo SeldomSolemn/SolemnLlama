@@ -153,6 +153,13 @@ coding, and to 245-258 tok/s when a file is given back with edits.
 On December 25, the `q3_kv` cache patches (`0005`-`0011`) were ported to `glimmer-dflash2/` and a 256K mode was added
 to `glimmer-stack` (128K loaded at 14,280 MiB; 256K loaded at 14,683 MiB, 14,958 MiB at 193K read; perplexity 2.2578
 vs 2.2515 on `q8_0`).
+On December 27, patch `0012` (`--kv-offload-dir`) was ported too: the `q3_kv` K/V of the 13 layers that attend to
+the whole context can live in system memory that the card reads in place. That takes 170 MiB (64K), 339 MiB (128K)
+and 675 MiB (256K) off the card with the same output bit for bit; 256K with the drafter loads at 14,008 MiB instead
+of 14,683. Unlike Qwen4, these layers read their whole K/V every pass, so writing with a long context is slower from
+system memory (243,690 tokens in the context, with the drafter: 60 → 88 ms a pass). `glimmer-stack` therefore
+moves only as many of the 13 layers as the card is short of VRAM for, decided at each start. Results:
+[`glimmer-dflash2/bench/kv-offload/RESULTS.md`](glimmer-dflash2/bench/kv-offload/RESULTS.md).
 
 ## Streaming Speech Ear (`qwen4-ear`)
 

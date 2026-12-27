@@ -1,0 +1,237 @@
+S0-pinned-64k	8000	7843	chat	1	186	1299	143.2	300	9312	32.22	812	134	0.56	0.89	length		h house heat loss. Need supplement.  Explain ground source stable temp ~10 =====	2026-12-27 09:59:43
+S0-pinned-64k	8000	7843	code	1	207	580	356.8	300	4378	68.53	538	190	0.36	0.73	length		, __len__ maybe.  Thread safety: wrap all methods with lock. Use threading =====	2026-12-27 09:59:48
+S0-pinned-64k	8000	7843	code-t0	1	207	392	527.6	400	6086	65.73	757	257	0.38	0.86	length		f). If ttl <=0 ??? Expire immediately.  Thread safety: all methods acquire =====	2026-12-27 09:59:54
+S0-pinned-64k	8000	7843	summary	1	8011	8292	966.1	256	4272	59.93	510	152	0.37	0.86	length		urce.  Configuration is handled interactively with `rclone config`, and periodic	2026-12-27 10:00:07
+S0-pinned-64k	8000	7843	summary-t0	1	1	81	12.4	256	4571	56.01	599	146	0.37	0.69	length		available for Linux, macOS, Windows, and other systems, through package managers	2026-12-27 10:00:12
+S0-pinned-64k	8000	7843	fact	0.020	266	437	608.0	66	697	94.69	80	49	0.43	1.12	stop	1:978264	pot is 978264.  Also grey falcon 536396 irrelevant.  Answer: 978264 ===== 978264	2026-12-27 10:00:13
+S0-pinned-64k	8000	7843	fact	0.980	15	278	54.0	63	877	71.84	95	43	0.41	0.68	stop	1:536396	ey falcon depot is 536396.  Also blue weasel 978264.  Answer 536396 ===== 536396	2026-12-27 10:00:14
+A-off-64k-d	57000	56616	chat	1	186	667	278.8	1500	25853	58.02	3398	818	0.38	0.80	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 10:03:15
+A-off-64k-d	57000	56616	chat	2	186	472	394.5	1500	27273	55.00	3709	776	0.36	0.99	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 10:03:15
+A-off-64k-d	57000	56616	code	1	207	519	399.1	1500	18446	81.32	2486	1000	0.36	0.64	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 10:03:53
+A-off-64k-d	57000	56616	code	2	207	539	384.4	1500	18245	82.21	2549	1033	0.38	1.10	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 10:03:53
+A-off-64k-d	57000	56616	code-t0	1	207	489	423.2	400	5592	71.52	821	257	0.38	1.23	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 10:03:59
+A-off-64k-d	57000	56616	summary	1	56784	59702	951.1	256	4683	54.67	542	146	0.35	0.61	length		d union filesystems.  The manual explains installation on Linux, macOS, Windows,	2026-12-27 10:05:04
+A-off-64k-d	57000	56616	summary	2	1	76	13.1	256	4297	59.58	541	158	0.36	0.15	length		 `lsl`, `lsd`, `lsf`, `lsjson`, `size`, `cat`, `hashsum`, `md5sum`, `sha1sum`, `	2026-12-27 10:05:08
+A-off-64k-d	57000	56616	summary-t0	1	1	75	13.3	256	4184	61.19	534	159	0.37	0.10	length		sing local disk. It can mount remotes as disks and serve them over HTTP, WebDAV,	2026-12-27 10:05:13
+A-off-64k-d	57000	56616	fact	0.020	266	456	583.9	29	307	94.59	35	21	0.47	0.17	stop	1:978264	Find note: blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 10:05:13
+A-off-64k-d	57000	56616	fact	0.157	16	195	81.9	33	467	70.70	50	22	0.46	1.09	stop	1:759924	e: access code of red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 10:05:14
+A-off-64k-d	57000	56616	fact	0.294	15	224	66.9	45	462	97.46	45	35	0.48	1.06	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 10:05:15
+A-off-64k-d	57000	56616	fact	0.431	14	233	60.0	45	492	91.54	45	35	0.42	0.15	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 10:05:16
+A-off-64k-d	57000	56616	fact	0.569	15	235	63.8	50	613	81.59	60	38	0.45	0.10	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 10:05:17
+A-off-64k-d	57000	56616	fact	0.706	15	253	59.2	45	498	90.30	45	35	0.44	0.02	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 10:05:17
+A-off-64k-d	57000	56616	fact	0.843	15	245	61.3	45	520	86.50	45	35	0.41	0.12	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 10:05:18
+A-off-64k-d	57000	56616	fact	0.980	15	195	76.8	45	451	99.81	45	35	0.44	0.07	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 10:05:19
+A-pin-64k-d	57000	56616	chat	1	186	702	264.9	1500	24959	60.10	3398	818	0.37	0.15	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 10:07:19
+A-pin-64k-d	57000	56616	chat	2	186	359	517.7	1500	25957	57.79	3709	776	0.35	0.09	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 10:07:19
+A-pin-64k-d	57000	56616	code	1	207	327	633.4	1500	17855	84.01	2486	1000	0.36	0.07	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 10:07:54
+A-pin-64k-d	57000	56616	code	2	207	353	587.1	1500	17035	88.06	2549	1033	0.36	0.10	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 10:07:54
+A-pin-64k-d	57000	56616	code-t0	1	207	318	651.7	400	5231	76.47	821	257	0.37	0.07	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 10:08:00
+A-pin-64k-d	57000	56616	summary	1	56784	59416	955.7	256	5248	48.78	542	146	0.34	0.07	length		d union filesystems.  The manual explains installation on Linux, macOS, Windows,	2026-12-27 10:09:05
+A-pin-64k-d	57000	56616	summary	2	1	79	12.7	256	4813	53.19	541	158	0.34	0.09	length		 `lsl`, `lsd`, `lsf`, `lsjson`, `size`, `cat`, `hashsum`, `md5sum`, `sha1sum`, `	2026-12-27 10:09:10
+A-pin-64k-d	57000	56616	summary-t0	1	1	82	12.1	256	4759	53.80	534	159	0.35	0.07	length		sing local disk. It can mount remotes as disks and serve them over HTTP, WebDAV,	2026-12-27 10:09:15
+A-pin-64k-d	57000	56616	fact	0.020	266	465	571.7	29	345	83.99	35	21	0.43	0.14	stop	1:978264	Find note: blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 10:09:15
+A-pin-64k-d	57000	56616	fact	0.157	16	210	76.3	33	507	65.05	50	22	0.44	0.09	stop	1:759924	e: access code of red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 10:09:16
+A-pin-64k-d	57000	56616	fact	0.294	15	203	73.8	45	462	97.39	45	35	0.45	0.05	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 10:09:17
+A-pin-64k-d	57000	56616	fact	0.431	14	203	69.1	45	459	97.97	45	35	0.45	0.18	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 10:09:18
+A-pin-64k-d	57000	56616	fact	0.569	15	202	74.2	50	600	83.40	60	38	0.44	0.08	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 10:09:19
+A-pin-64k-d	57000	56616	fact	0.706	15	201	74.4	45	457	98.51	45	35	0.45	0.05	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 10:09:19
+A-pin-64k-d	57000	56616	fact	0.843	15	196	76.4	45	454	99.09	45	35	0.44	0.06	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 10:09:20
+A-pin-64k-d	57000	56616	fact	0.980	15	205	73.1	45	460	97.83	45	35	0.45	0.12	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 10:09:21
+B-off-256k-d	245000	243522	chat	1	186	714	260.7	1500	24937	60.15	3398	818	0.37	1.11	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 10:11:19
+B-off-256k-d	245000	243522	chat	2	186	371	501.9	1500	26016	57.66	3709	776	0.36	1.09	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 10:11:19
+B-off-256k-d	245000	243522	code	1	207	348	594.3	1500	17925	83.68	2486	1000	0.36	1.08	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 10:11:55
+B-off-256k-d	245000	243522	code	2	207	354	584.3	1500	17056	87.95	2549	1033	0.37	1.08	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 10:11:55
+B-off-256k-d	245000	243522	code-t0	1	207	319	648.9	400	5245	76.26	821	257	0.37	1.09	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 10:12:00
+B-off-256k-d	245000	243522	summary	1	243690	465456	523.6	256	6774	37.79	547	144	0.32	0.86	length		move, and bidirectional bisync.  The manual describes installation on Linux, mac	2026-12-27 10:19:53
+B-off-256k-d	245000	243522	summary	2	1	99	10.2	256	6642	38.54	540	146	0.36	0.08	length		ommands such as `copy`, `sync`, `move`, `ls`, `check`, `mount`, `serve`, `bisync	2026-12-27 10:20:00
+B-off-256k-d	245000	243522	summary-t0	1	1	101	9.9	256	6665	38.41	557	155	0.35	0.09	length		nc, move, bisync, check, ls, lsf, lsjson, size, cat, delete, purge, mount, serve	2026-12-27 10:20:07
+B-off-256k-d	245000	243522	fact	0.020	266	1056	251.9	40	628	63.73	50	29	0.46	0.09	stop	1:978264	 code of the blue weasel depot is 978264.  Reply six digits only.   ===== 978264	2026-12-27 10:20:09
+B-off-256k-d	245000	243522	fact	0.157	16	265	60.4	41	643	63.76	50	30	0.53	0.13	stop	1:759924	ess code of the red lynx depot is 759924.  Reply six digits only.   ===== 759924	2026-12-27 10:20:10
+B-off-256k-d	245000	243522	fact	0.294	15	267	56.3	45	698	64.51	55	33	0.53	0.07	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 10:20:12
+B-off-256k-d	245000	243522	fact	0.431	14	271	51.6	45	651	69.18	50	34	0.53	0.10	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 10:20:13
+B-off-256k-d	245000	243522	fact	0.569	15	261	57.4	59	1147	51.45	90	40	0.48	0.80	stop	1:683484	 grey falcon etc. Need grey marten.  Answer six digits only: 683484 ===== 683484	2026-12-27 10:20:14
+B-off-256k-d	245000	243522	fact	0.706	15	249	60.1	45	629	71.53	50	34	0.54	0.38	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 10:20:16
+B-off-256k-d	245000	243522	fact	0.843	15	250	60.0	45	689	65.30	55	33	0.52	0.06	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 10:20:17
+B-off-256k-d	245000	243522	fact	0.980	15	248	60.5	45	628	71.62	50	34	0.54	0.10	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 10:20:18
+B-pin-256k-d	245000	243522	chat	1	186	762	244.1	1500	25186	59.56	3398	818	0.37	0.19	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 14:25:10
+B-pin-256k-d	245000	243522	chat	2	186	409	455.1	1500	26295	57.05	3709	776	0.36	0.27	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 14:25:10
+B-pin-256k-d	245000	243522	code	1	207	477	434.1	1500	18143	82.68	2486	1000	0.36	0.32	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 14:25:46
+B-pin-256k-d	245000	243522	code	2	207	452	457.6	1500	17267	86.87	2549	1033	0.37	0.24	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 14:25:46
+B-pin-256k-d	245000	243522	code-t0	1	207	403	513.7	400	5309	75.35	821	257	0.38	0.24	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 14:25:52
+B-pin-256k-d	245000	243522	summary	1	243690	336913	723.3	256	9829	26.05	547	144	0.34	0.08	length		move, and bidirectional bisync.  The manual describes installation on Linux, mac	2026-12-27 14:31:39
+B-pin-256k-d	245000	243522	summary	2	1	144	6.9	256	9659	26.50	540	146	0.32	0.07	length		ommands such as `copy`, `sync`, `move`, `ls`, `check`, `mount`, `serve`, `bisync	2026-12-27 14:31:49
+B-pin-256k-d	245000	243522	summary-t0	1	1	146	6.9	256	9042	28.31	557	155	0.32	0.07	length		nc, move, bisync, check, ls, lsf, lsjson, size, cat, delete, purge, mount, serve	2026-12-27 14:31:59
+B-pin-256k-d	245000	243522	fact	0.020	266	841	316.3	40	910	43.94	50	29	0.43	0.12	stop	1:978264	 code of the blue weasel depot is 978264.  Reply six digits only.   ===== 978264	2026-12-27 14:32:01
+B-pin-256k-d	245000	243522	fact	0.157	16	389	41.1	41	944	43.45	50	30	0.45	0.09	stop	1:759924	ess code of the red lynx depot is 759924.  Reply six digits only.   ===== 759924	2026-12-27 14:32:02
+B-pin-256k-d	245000	243522	fact	0.294	15	372	40.4	45	1012	44.47	55	33	0.45	0.05	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 14:32:04
+B-pin-256k-d	245000	243522	fact	0.431	14	367	38.1	45	923	48.74	50	34	0.47	0.13	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 14:32:06
+B-pin-256k-d	245000	243522	fact	0.569	15	388	38.6	59	1640	35.99	90	40	0.40	0.06	stop	1:683484	 grey falcon etc. Need grey marten.  Answer six digits only: 683484 ===== 683484	2026-12-27 14:32:08
+B-pin-256k-d	245000	243522	fact	0.706	15	378	39.7	45	923	48.77	50	34	0.46	0.06	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 14:32:09
+B-pin-256k-d	245000	243522	fact	0.843	15	360	41.7	45	1008	44.66	55	33	0.45	0.13	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 14:32:11
+B-pin-256k-d	245000	243522	fact	0.980	15	396	37.8	45	944	47.68	50	34	0.46	0.07	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 14:32:13
+B-off-128k-d	120000	119480	chat	1	186	677	274.6	1500	24830	60.41	3398	818	0.36	0.10	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 14:33:19
+B-off-128k-d	120000	119480	chat	2	186	335	555.2	1500	25910	57.89	3709	776	0.35	0.09	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 14:33:19
+B-off-128k-d	120000	119480	code	1	207	328	631.4	1500	17912	83.74	2486	1000	0.36	0.10	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 14:33:55
+B-off-128k-d	120000	119480	code	2	207	420	493.4	1500	17055	87.95	2549	1033	0.36	0.10	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 14:33:55
+B-off-128k-d	120000	119480	code-t0	1	207	317	652.0	400	5203	76.88	821	257	0.37	0.08	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 14:34:00
+B-off-128k-d	120000	119480	summary	1	119648	134311	890.8	256	4864	52.63	485	156	0.35	0.09	length		ng as a filesystem, and serving over HTTP, WebDAV, FTP, SFTP, NFS, DLNA, Docker,	2026-12-27 14:36:20
+B-off-128k-d	120000	119480	summary	2	1	80	12.6	256	5730	44.68	624	141	0.36	0.09	length		other systems, configuration with `rclone config`, global and filtering options,	2026-12-27 14:36:26
+B-off-128k-d	120000	119480	summary-t0	1	2	102	19.5	256	4844	52.85	582	162	0.37	0.08	length		c`, `check`, `ls`, `lsf`, `lsjson`, `size`, `hashsum`, `md5sum`, `sha1sum`, `cat	2026-12-27 14:36:31
+B-off-128k-d	120000	119480	fact	0.020	266	524	507.8	45	501	89.80	50	34	0.47	0.06	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 14:36:32
+B-off-128k-d	120000	119480	fact	0.157	16	212	75.5	30	358	83.86	35	22	0.52	0.08	stop	1:759924	Find note: red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 14:36:32
+B-off-128k-d	120000	119480	fact	0.294	15	207	72.3	45	458	98.23	45	35	0.52	0.07	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 14:36:33
+B-off-128k-d	120000	119480	fact	0.431	14	212	66.1	45	456	98.66	45	35	0.50	0.05	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 14:36:34
+B-off-128k-d	120000	119480	fact	0.569	15	205	73.2	45	460	97.93	45	35	0.51	0.05	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 14:36:35
+B-off-128k-d	120000	119480	fact	0.706	15	205	73.1	45	502	89.67	50	34	0.49	0.16	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 14:36:36
+B-off-128k-d	120000	119480	fact	0.843	15	192	78.1	45	453	99.28	45	35	0.49	0.06	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 14:36:37
+B-off-128k-d	120000	119480	fact	0.980	15	193	77.6	45	451	99.67	45	35	0.49	0.06	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 14:36:37
+B-pin-128k-d	120000	119480	chat	1	186	560	332.2	1500	24730	60.65	3398	818	0.36	0.07	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 14:37:43
+B-pin-128k-d	120000	119480	chat	2	186	323	575.7	1500	25773	58.20	3709	776	0.35	0.07	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 14:37:43
+B-pin-128k-d	120000	119480	code	1	207	337	613.8	1500	17759	84.46	2486	1000	0.36	0.07	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 14:38:18
+B-pin-128k-d	120000	119480	code	2	207	322	643.8	1500	16948	88.51	2549	1033	0.36	0.07	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 14:38:18
+B-pin-128k-d	120000	119480	code-t0	1	207	318	651.8	400	5205	76.84	821	257	0.37	0.06	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 14:38:24
+B-pin-128k-d	120000	119480	summary	1	119648	138240	865.5	256	6040	42.38	485	156	0.34	0.08	length		ng as a filesystem, and serving over HTTP, WebDAV, FTP, SFTP, NFS, DLNA, Docker,	2026-12-27 14:40:48
+B-pin-128k-d	120000	119480	summary	2	1	101	9.9	256	7092	36.10	624	141	0.33	0.09	length		other systems, configuration with `rclone config`, global and filtering options,	2026-12-27 14:40:56
+B-pin-128k-d	120000	119480	summary-t0	1	2	120	16.7	256	5960	42.96	582	162	0.35	0.07	length		c`, `check`, `ls`, `lsf`, `lsjson`, `size`, `hashsum`, `md5sum`, `sha1sum`, `cat	2026-12-27 14:41:02
+B-pin-128k-d	120000	119480	fact	0.020	266	569	467.6	45	624	72.12	50	34	0.44	0.07	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 14:41:03
+B-pin-128k-d	120000	119480	fact	0.157	16	246	65.0	30	438	68.47	35	22	0.49	0.07	stop	1:759924	Find note: red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 14:41:04
+B-pin-128k-d	120000	119480	fact	0.294	15	243	61.8	45	564	79.74	45	35	0.48	0.10	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 14:41:05
+B-pin-128k-d	120000	119480	fact	0.431	14	245	57.1	45	565	79.62	45	35	0.46	0.12	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 14:41:06
+B-pin-128k-d	120000	119480	fact	0.569	15	237	63.3	45	562	80.13	45	35	0.46	0.06	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 14:41:07
+B-pin-128k-d	120000	119480	fact	0.706	15	243	61.9	45	625	72.05	50	34	0.46	0.07	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 14:41:08
+B-pin-128k-d	120000	119480	fact	0.843	15	227	65.9	45	561	80.20	45	35	0.45	0.05	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 14:41:09
+B-pin-128k-d	120000	119480	fact	0.980	15	227	66.1	45	562	80.13	45	35	0.46	0.10	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 14:41:10
+B-off-256k-n	245000	243522	chat	1	186	534	348.1	1500	36408	41.20	0	0	0.29	0.06	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 14:42:37
+B-off-256k-n	245000	243522	chat	2	186	307	605.6	1500	36391	41.22	128	10	0.29	0.07	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 14:42:37
+B-off-256k-n	245000	243522	code	1	207	312	663.6	1500	36415	41.19	0	0	0.28	0.06	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 14:43:49
+B-off-256k-n	245000	243522	code	2	207	311	665.0	1500	34533	43.44	320	101	0.29	0.06	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 14:43:49
+B-off-256k-n	245000	243522	code-t0	1	207	311	665.3	400	8713	45.91	128	49	0.30	0.06	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 14:43:58
+B-off-256k-n	245000	243522	summary	1	243690	328221	742.5	256	7606	33.66	0	0	0.31	0.08	length		Docker, Snap, Homebrew, Winget and source builds, autostart on Windows and Linux	2026-12-27 14:49:34
+B-off-256k-n	245000	243522	summary	2	1	86	11.6	256	7587	33.74	0	0	0.32	0.07	length		 tuning. It documents major commands in detail: copy, sync, move, bisync, check,	2026-12-27 14:49:42
+B-off-256k-n	245000	243522	summary-t0	1	1	89	11.3	256	7582	33.76	0	0	0.32	0.06	length		teractive configuration; connection strings; filtering by name, size, age, hash,	2026-12-27 14:49:50
+B-off-256k-n	245000	243522	fact	0.020	24	328	73.1	48	1406	34.13	0	0	0.44	0.06	stop	1:978264	s code of the blue weasel depot is 978264."  Reply six digits only. ===== 978264	2026-12-27 14:49:52
+B-off-256k-n	245000	243522	fact	0.157	16	224	71.5	47	1377	34.12	0	0	0.43	0.05	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 14:49:54
+B-off-256k-n	245000	243522	fact	0.294	15	227	66.2	45	1318	34.15	0	0	0.43	0.09	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 14:49:56
+B-off-256k-n	245000	243522	fact	0.431	14	226	61.9	45	1317	34.16	0	0	0.44	0.05	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 14:49:58
+B-off-256k-n	245000	243522	fact	0.569	15	230	65.2	45	1320	34.09	0	0	0.44	0.08	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 14:50:00
+B-off-256k-n	245000	243522	fact	0.706	15	227	66.0	45	1319	34.13	0	0	0.44	0.10	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 14:50:01
+B-off-256k-n	245000	243522	fact	0.843	15	226	66.3	45	1316	34.19	0	0	0.43	0.04	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 14:50:03
+B-off-256k-n	245000	243522	fact	0.980	15	234	64.0	45	1317	34.17	0	0	0.44	0.06	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 14:50:05
+B-pin-256k-n	245000	243522	chat	1	186	540	344.3	1500	36476	41.12	0	0	0.29	0.07	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 14:51:32
+B-pin-256k-n	245000	243522	chat	2	186	308	603.2	1500	36443	41.16	128	10	0.29	0.05	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 14:51:32
+B-pin-256k-n	245000	243522	code	1	207	312	663.9	1500	36444	41.16	0	0	0.28	0.05	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 14:52:44
+B-pin-256k-n	245000	243522	code	2	207	312	663.8	1500	34573	43.39	320	101	0.29	0.05	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 14:52:44
+B-pin-256k-n	245000	243522	code-t0	1	207	312	664.0	400	8715	45.90	128	49	0.30	0.06	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 14:52:53
+B-pin-256k-n	245000	243522	summary	1	243690	336023	725.2	256	18952	13.51	0	0	0.30	0.08	length		Docker, Snap, Homebrew, Winget and source builds, autostart on Windows and Linux	2026-12-27 14:58:48
+B-pin-256k-n	245000	243522	summary	2	1	132	7.6	256	18952	13.51	0	0	0.27	0.07	length		 tuning. It documents major commands in detail: copy, sync, move, bisync, check,	2026-12-27 14:59:07
+B-pin-256k-n	245000	243522	summary-t0	1	1	133	7.5	256	18949	13.51	0	0	0.27	0.07	length		teractive configuration; connection strings; filtering by name, size, age, hash,	2026-12-27 14:59:27
+B-pin-256k-n	245000	243522	fact	0.020	24	411	58.4	48	3504	13.70	0	0	0.32	0.07	stop	1:978264	s code of the blue weasel depot is 978264."  Reply six digits only. ===== 978264	2026-12-27 14:59:31
+B-pin-256k-n	245000	243522	fact	0.157	16	306	52.3	47	3429	13.71	0	0	0.33	0.06	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 14:59:35
+B-pin-256k-n	245000	243522	fact	0.294	15	306	49.0	45	3280	13.72	0	0	0.33	0.07	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 14:59:39
+B-pin-256k-n	245000	243522	fact	0.431	14	303	46.1	45	3283	13.71	0	0	0.33	0.09	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 14:59:43
+B-pin-256k-n	245000	243522	fact	0.569	15	310	48.4	45	3280	13.72	0	0	0.33	0.08	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 14:59:47
+B-pin-256k-n	245000	243522	fact	0.706	15	307	48.9	45	3281	13.71	0	0	0.33	0.08	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 14:59:51
+B-pin-256k-n	245000	243522	fact	0.843	15	306	49.1	45	3278	13.73	0	0	0.33	0.05	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 14:59:54
+B-pin-256k-n	245000	243522	fact	0.980	15	305	49.2	45	3284	13.70	0	0	0.33	0.07	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 14:59:58
+B-off-128k-n	120000	119480	chat	1	186	534	348.6	1500	36417	41.19	0	0	0.29	0.08	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 15:01:24
+B-off-128k-n	120000	119480	chat	2	186	308	604.4	1500	36405	41.20	128	10	0.29	0.05	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 15:01:24
+B-off-128k-n	120000	119480	code	1	207	311	664.6	1500	36402	41.21	0	0	0.28	0.05	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 15:02:36
+B-off-128k-n	120000	119480	code	2	207	312	663.4	1500	34520	43.45	320	101	0.29	0.06	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 15:02:36
+B-off-128k-n	120000	119480	code-t0	1	207	311	665.8	400	8702	45.97	128	49	0.29	0.05	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 15:02:45
+B-off-128k-n	120000	119480	summary	1	119648	132802	901.0	256	7018	36.48	0	0	0.31	0.07	length		torage and a modern equivalent of Unix tools such as rsync, cp, mv, ls, rm, cat,	2026-12-27 15:05:05
+B-off-128k-n	120000	119480	summary	2	1	60	16.7	256	7102	36.05	64	2	0.30	0.06	length		onvmv`, `archive`, `mount`, `nfsmount`, and `serve`. It preserves timestamps and	2026-12-27 15:05:12
+B-off-128k-n	120000	119480	summary-t0	1	1	60	16.6	256	6821	37.53	64	13	0.31	0.26	length		 including Amazon S3, Google Drive, Google Cloud Storage, Dropbox, Microsoft One	2026-12-27 15:05:19
+B-off-128k-n	120000	119480	fact	0.020	24	190	126.3	45	1212	37.12	0	0	0.37	0.15	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 15:05:21
+B-off-128k-n	120000	119480	fact	0.157	16	164	97.8	33	883	37.37	0	0	0.41	0.06	stop	1:759924	e: access code of red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 15:05:22
+B-off-128k-n	120000	119480	fact	0.294	15	167	90.0	45	1214	37.07	0	0	0.37	0.07	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 15:05:23
+B-off-128k-n	120000	119480	fact	0.431	14	175	80.0	45	1212	37.14	0	0	0.38	0.03	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 15:05:25
+B-off-128k-n	120000	119480	fact	0.569	15	170	88.1	45	1213	37.11	0	0	0.38	0.09	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 15:05:26
+B-off-128k-n	120000	119480	fact	0.706	15	165	90.6	45	1212	37.12	0	0	0.37	0.03	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 15:05:28
+B-off-128k-n	120000	119480	fact	0.843	15	165	90.9	45	1212	37.13	0	0	0.37	0.06	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 15:05:30
+B-off-128k-n	120000	119480	fact	0.980	15	166	90.4	45	1214	37.06	0	0	0.37	0.10	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 15:05:31
+B-pin-128k-n	120000	119480	chat	1	186	535	347.8	1500	36478	41.12	0	0	0.29	0.07	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 15:06:57
+B-pin-128k-n	120000	119480	chat	2	186	308	604.5	1500	36429	41.18	128	10	0.29	0.05	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 15:06:57
+B-pin-128k-n	120000	119480	code	1	207	312	663.8	1500	36439	41.16	0	0	0.28	0.05	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 15:08:09
+B-pin-128k-n	120000	119480	code	2	207	311	664.7	1500	34558	43.40	320	101	0.29	0.06	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 15:08:09
+B-pin-128k-n	120000	119480	code-t0	1	207	312	663.3	400	8718	45.88	128	49	0.30	0.06	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 15:08:18
+B-pin-128k-n	120000	119480	summary	1	119648	134701	888.2	256	12352	20.72	0	0	0.30	0.08	length		torage and a modern equivalent of Unix tools such as rsync, cp, mv, ls, rm, cat,	2026-12-27 15:10:45
+B-pin-128k-n	120000	119480	summary	2	1	90	11.2	256	12389	20.66	64	2	0.27	0.07	length		onvmv`, `archive`, `mount`, `nfsmount`, and `serve`. It preserves timestamps and	2026-12-27 15:10:58
+B-pin-128k-n	120000	119480	summary-t0	1	1	92	10.9	256	11869	21.57	64	13	0.28	0.06	length		 including Amazon S3, Google Drive, Google Cloud Storage, Dropbox, Microsoft One	2026-12-27 15:11:10
+B-pin-128k-n	120000	119480	fact	0.020	24	273	87.8	45	2135	21.08	0	0	0.32	0.09	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 15:11:12
+B-pin-128k-n	120000	119480	fact	0.157	16	216	74.1	33	1555	21.22	0	0	0.35	0.05	stop	1:759924	e: access code of red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 15:11:14
+B-pin-128k-n	120000	119480	fact	0.294	15	218	68.9	45	2135	21.07	0	0	0.32	0.10	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 15:11:17
+B-pin-128k-n	120000	119480	fact	0.431	14	216	64.8	45	2134	21.09	0	0	0.33	0.04	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 15:11:19
+B-pin-128k-n	120000	119480	fact	0.569	15	223	67.3	45	2137	21.06	0	0	0.32	0.10	stop	1:683484	ss code of the grey marten depot is 683484.  Reply six digits only. ===== 683484	2026-12-27 15:11:22
+B-pin-128k-n	120000	119480	fact	0.706	15	217	69.2	45	2135	21.08	0	0	0.32	0.05	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 15:11:24
+B-pin-128k-n	120000	119480	fact	0.843	15	217	69.0	45	2136	21.07	0	0	0.32	0.08	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 15:11:27
+B-pin-128k-n	120000	119480	fact	0.980	15	216	69.3	45	2133	21.09	0	0	0.33	0.05	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 15:11:29
+B-off-64k-n	57000	56616	chat	1	186	532	349.7	1500	36651	40.93	0	0	0.29	0.17	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 15:12:55
+B-off-64k-n	57000	56616	chat	2	186	308	604.5	1500	36701	40.87	128	10	0.29	0.05	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 15:12:55
+B-off-64k-n	57000	56616	code	1	207	312	663.9	1500	36755	40.81	0	0	0.28	0.13	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 15:14:08
+B-off-64k-n	57000	56616	code	2	207	312	662.8	1500	34835	43.06	320	101	0.29	0.12	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 15:14:08
+B-off-64k-n	57000	56616	code-t0	1	207	312	664.1	400	8848	45.21	128	49	0.30	0.33	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 15:14:17
+B-off-64k-n	57000	56616	summary	1	56784	56821	999.3	256	6661	38.43	0	0	0.30	0.30	length		 as well as virtual backends such as Crypt, Chunker, Combine, Union, and Hasher.	2026-12-27 15:15:20
+B-off-64k-n	57000	56616	summary	2	1	51	19.7	256	6636	38.58	0	0	0.29	0.08	length		moved, synchronized, checked, listed, served over HTTP, WebDAV, FTP, SFTP, DLNA,	2026-12-27 15:15:27
+B-off-64k-n	57000	56616	summary-t0	1	1	51	19.5	256	6427	39.83	64	13	0.30	0.08	length		 SFTP, and DLNA, remote control, archives, deduplication, and a web GUI.  Rclone	2026-12-27 15:15:34
+B-off-64k-n	57000	56616	fact	0.020	24	155	155.0	29	733	39.57	0	0	0.37	0.08	stop	1:978264	Find note: blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 15:15:35
+B-off-64k-n	57000	56616	fact	0.157	16	144	111.0	30	760	39.47	0	0	0.37	0.11	stop	1:759924	Find note: red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 15:15:36
+B-off-64k-n	57000	56616	fact	0.294	15	136	110.7	29	732	39.62	0	0	0.36	0.07	stop	1:858790	Find note: blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 15:15:37
+B-off-64k-n	57000	56616	fact	0.431	14	141	99.5	29	733	39.54	0	0	0.38	0.08	stop	1:773494	Find note: blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 15:15:38
+B-off-64k-n	57000	56616	fact	0.569	15	141	106.3	50	1287	38.86	0	0	0.34	0.05	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 15:15:39
+B-off-64k-n	57000	56616	fact	0.706	15	136	110.0	45	1153	39.03	0	0	0.34	0.09	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 15:15:40
+B-off-64k-n	57000	56616	fact	0.843	15	138	108.8	45	1154	38.98	0	0	0.35	0.07	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 15:15:42
+B-off-64k-n	57000	56616	fact	0.980	15	139	108.2	45	1153	39.01	0	0	0.34	0.08	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 15:15:43
+B-pin-64k-n	57000	56616	chat	1	186	650	286.3	1500	37107	40.42	0	0	0.29	0.21	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 15:17:31
+B-pin-64k-n	57000	56616	chat	2	186	309	601.6	1500	36707	40.86	128	10	0.28	0.08	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 15:17:31
+B-pin-64k-n	57000	56616	code	1	207	312	663.3	1500	36679	40.89	0	0	0.28	0.06	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 15:18:44
+B-pin-64k-n	57000	56616	code	2	207	310	666.9	1500	34794	43.11	320	101	0.29	0.07	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 15:18:44
+B-pin-64k-n	57000	56616	code-t0	1	207	312	663.6	400	8772	45.60	128	49	0.30	0.08	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 15:18:53
+B-pin-64k-n	57000	56616	summary	1	56784	56648	1002.4	256	9202	27.82	0	0	0.30	0.10	length		 as well as virtual backends such as Crypt, Chunker, Combine, Union, and Hasher.	2026-12-27 15:19:59
+B-pin-64k-n	57000	56616	summary	2	1	68	14.8	256	9452	27.08	0	0	0.28	0.42	length		moved, synchronized, checked, listed, served over HTTP, WebDAV, FTP, SFTP, DLNA,	2026-12-27 15:20:08
+B-pin-64k-n	57000	56616	summary-t0	1	1	66	15.3	256	9151	27.98	64	13	0.29	0.54	length		 SFTP, and DLNA, remote control, archives, deduplication, and a web GUI.  Rclone	2026-12-27 15:20:18
+B-pin-64k-n	57000	56616	fact	0.020	24	216	111.2	29	1053	27.53	0	0	0.34	0.47	stop	1:978264	Find note: blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 15:20:19
+B-pin-64k-n	57000	56616	fact	0.157	16	184	87.1	30	1078	27.83	0	0	0.34	0.35	stop	1:759924	Find note: red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 15:20:20
+B-pin-64k-n	57000	56616	fact	0.294	15	190	79.0	29	1048	27.67	0	0	0.33	0.32	stop	1:858790	Find note: blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 15:20:22
+B-pin-64k-n	57000	56616	fact	0.431	14	193	72.6	29	1034	28.06	0	0	0.35	0.24	stop	1:773494	Find note: blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 15:20:23
+B-pin-64k-n	57000	56616	fact	0.569	15	163	91.7	50	1784	28.03	0	0	0.32	0.17	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 15:20:25
+B-pin-64k-n	57000	56616	fact	0.706	15	190	79.0	45	1636	27.50	0	0	0.32	0.36	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 15:20:27
+B-pin-64k-n	57000	56616	fact	0.843	15	184	81.4	45	1657	27.16	0	0	0.33	0.45	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 15:20:29
+B-pin-64k-n	57000	56616	fact	0.980	15	191	78.4	45	1654	27.21	0	0	0.32	0.30	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 15:20:31
+D-pin6-256k-d	245000	243522	chat	1	186	723	257.3	1500	26064	57.55	3398	818	0.37	0.51	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 15:28:55
+D-pin6-256k-d	245000	243522	chat	2	186	369	503.8	1500	27140	55.27	3709	776	0.35	0.47	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 15:28:55
+D-pin6-256k-d	245000	243522	code	1	207	460	449.6	1500	18778	79.88	2486	1000	0.36	0.48	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 15:29:32
+D-pin6-256k-d	245000	243522	code	2	207	514	403.0	1500	17889	83.85	2549	1033	0.36	0.53	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 15:29:32
+D-pin6-256k-d	245000	243522	code-t0	1	207	342	605.8	400	5489	72.87	821	257	0.37	0.52	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 15:29:38
+D-pin6-256k-d	245000	243522	summary	1	243690	444917	547.7	256	8168	31.34	547	144	0.31	0.35	length		move, and bidirectional bisync.  The manual describes installation on Linux, mac	2026-12-27 15:37:12
+D-pin6-256k-d	245000	243522	summary	2	1	125	8.0	256	8054	31.78	540	146	0.30	0.13	length		ommands such as `copy`, `sync`, `move`, `ls`, `check`, `mount`, `serve`, `bisync	2026-12-27 15:37:20
+D-pin6-256k-d	245000	243522	summary-t0	1	1	133	7.5	256	8021	31.91	557	155	0.30	0.09	length		nc, move, bisync, check, ls, lsf, lsjson, size, cat, delete, purge, mount, serve	2026-12-27 15:37:29
+D-pin6-256k-d	245000	243522	fact	0.020	266	1152	230.9	40	762	52.51	50	29	0.41	0.12	stop	1:978264	 code of the blue weasel depot is 978264.  Reply six digits only.   ===== 978264	2026-12-27 15:37:31
+D-pin6-256k-d	245000	243522	fact	0.157	16	327	48.9	41	793	51.72	50	30	0.47	0.15	stop	1:759924	ess code of the red lynx depot is 759924.  Reply six digits only.   ===== 759924	2026-12-27 15:37:32
+D-pin6-256k-d	245000	243522	fact	0.294	15	394	38.0	45	923	48.77	55	33	0.44	0.17	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 15:37:34
+D-pin6-256k-d	245000	243522	fact	0.431	14	339	41.3	45	804	55.98	50	34	0.46	0.12	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 15:37:35
+D-pin6-256k-d	245000	243522	fact	0.569	15	392	38.3	59	1436	41.09	90	40	0.40	0.07	stop	1:683484	 grey falcon etc. Need grey marten.  Answer six digits only: 683484 ===== 683484	2026-12-27 15:37:37
+D-pin6-256k-d	245000	243522	fact	0.706	15	403	37.2	45	872	51.61	50	34	0.45	0.10	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 15:37:39
+D-pin6-256k-d	245000	243522	fact	0.843	15	359	41.8	45	894	50.36	55	33	0.44	0.11	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 15:37:41
+D-pin6-256k-d	245000	243522	fact	0.980	15	351	42.7	45	810	55.58	50	34	0.46	0.07	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 15:37:42
+E-pin-524k-d	500000	499538	chat	1	186	901	206.5	1500	25497	58.83	3398	818	0.37	0.61	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 15:39:59
+E-pin-524k-d	500000	499538	chat	2	186	437	425.7	1500	26672	56.24	3709	776	0.36	0.64	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 15:39:59
+E-pin-524k-d	500000	499538	code	1	207	357	579.5	1500	18078	82.97	2486	1000	0.36	0.30	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 15:40:35
+E-pin-524k-d	500000	499538	code	2	207	364	568.1	1500	17055	87.95	2549	1033	0.37	0.14	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 15:40:35
+E-pin-524k-d	500000	499538	code-t0	1	207	322	642.4	400	5233	76.44	821	257	0.37	0.10	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 15:40:41
+E-pin-524k-d	500000	499538	summary	1	FAILED	HTTP Error 503: Service Unavailable	2026-12-27 15:53:56
+E-pin-524k-n	500000	499538	chat	1	186	688	270.5	1500	38730	38.73	0	0	0.28	0.51	length		d frost builds faster.  A typical air-source heat pump:  * At 7°C outside: COP ~	2026-12-27 15:56:08
+E-pin-524k-n	500000	499538	chat	2	186	319	583.2	1500	38582	38.88	128	10	0.29	0.88	length		 the heat pump alone can't keep up on the coldest mornings.  **If your backup is	2026-12-27 15:56:08
+E-pin-524k-n	500000	499538	code	1	207	318	651.9	1500	38588	38.87	0	0	0.28	0.76	length		._data) > self._capacity:                     # Evict least-recently-used (first	2026-12-27 15:57:24
+E-pin-524k-n	500000	499538	code	2	207	319	648.0	1500	36475	41.12	320	101	0.29	0.50	length		xpiry_for(ttl_seconds)              if key in self._data:                 self._	2026-12-27 15:57:24
+E-pin-524k-n	500000	499538	code-t0	1	207	319	648.6	400	8965	44.62	128	49	0.30	0.53	length		't import it.  Provide code block.  Probably also __repr__?  Edge: ttl <=0 =====	2026-12-27 15:57:33
+E-pin-524k-n	500000	499538	summary	1	499706	909497	549.4	256	34099	7.51	0	0	0.30	0.46	length		`check`, listings such as `ls`, `lsf`, and `lsjson`, deletion, hashing, mounting	2026-12-27 16:13:17
+E-pin-524k-n	500000	499538	summary	2	1	234	4.3	256	34197	7.49	0	0	0.26	0.39	length		rge, check, ls, lsf, lsjson, size, touch, dedupe, about, mount, nfsmount, serve,	2026-12-27 16:13:52
+E-pin-524k-n	500000	499538	summary-t0	1	1	242	4.1	256	34173	7.49	0	0	0.26	0.40	length		hashing, and joining through virtual backends. It preserves timestamps, verifies	2026-12-27 16:14:27
+E-pin-524k-n	500000	499538	fact	0.020	24	912	26.3	106	14075	7.53	0	0	0.28	0.38	stop	1:978264	4857  Question: blue weasel depot -> 978264  Reply six digits only. ===== 978264	2026-12-27 16:14:43
+E-pin-524k-n	500000	499538	fact	0.157	16	646	24.8	106	14069	7.53	0	0	0.28	0.37	stop	1:759924	n 204857  Question red lynx depot -> 759924  Reply six digits only. ===== 759924	2026-12-27 16:14:58
+E-pin-524k-n	500000	499538	fact	0.294	15	640	23.4	103	13677	7.53	0	0	0.28	0.35	stop	1:858790	marten 204857  Question blue ibis -> 858790  Reply six digits only. ===== 858790	2026-12-27 16:15:13
+E-pin-524k-n	500000	499538	fact	0.431	14	638	22.0	102	13511	7.55	0	0	0.28	0.36	stop	1:773494	ey falcon 536396, red marten 204857  Answer six digits only: 773494 ===== 773494	2026-12-27 16:15:28
+E-pin-524k-n	500000	499538	fact	0.569	15	631	23.8	108	14359	7.52	0	0	0.28	0.36	stop	1:683484	6, red marten 204857.  Grey marten = 683484  Reply six digits only. ===== 683484	2026-12-27 16:15:43
+E-pin-524k-n	500000	499538	fact	0.706	15	633	23.7	52	6876	7.56	0	0	0.31	0.38	stop	1:294936	 code of the violet otter depot is 294936.  Answer six digits only. ===== 294936	2026-12-27 16:15:52
+E-pin-524k-n	500000	499538	fact	0.843	15	655	22.9	107	14183	7.54	0	0	0.28	0.35	stop	1:536396	936, red marten 204857  Grey falcon: 536396  Reply six digits only. ===== 536396	2026-12-27 16:16:07
+E-pin-524k-n	500000	499538	fact	0.980	15	650	23.1	108	14333	7.53	0	0	0.28	0.35	stop	1:204857	6, grey falcon 536396.  Red marten: 204857.  Reply six digits only. ===== 204857	2026-12-27 16:16:23

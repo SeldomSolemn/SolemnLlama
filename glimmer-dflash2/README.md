@@ -2,7 +2,7 @@
 
 Speed work on Muse Glimmer 1.5 30B (uncensored, `Q3_K_M`, 12.73 GiB), served by
 [llama.cpp](https://github.com/ggml-org/llama.cpp) b13559 (commit `6a72ead81`) through the Vulkan backend on one
-Radeon RX 9070 XT 16 GB (Mesa RADV). Every layer is on the GPU, with an 8-bit KV cache (`-ctk q8_0 -ctv q8_0`).
+Radeon RX 9070 XT 16 GB (Mesa RADV). Every layer is on the GPU. The two steps below ran an 8-bit KV cache (`-ctk q8_0 -ctv q8_0`).
 
 It was done in two steps:
 
@@ -10,7 +10,17 @@ It was done in two steps:
    n-gram drafting (both modes). Chat went from 40 to 54-82 tok/s at 64K. That step is described from
    [Step 1](#step-1-2026-12-20-drafting) on.
 2. **2026-12-22, kernels and the drafter at 128K.** Four patches on the same commit (`patches/`) and one launcher
-   change. Described first, because it is the current state.
+   change. Described first.
+
+Two later changes are about the KV cache, and the launcher runs both:
+
+- **2026-12-24, `q3_kv` cache.** Patches `0005`-`0011` port the cache types below 4 bits of the Qwen4 series
+  ([`bench/kv`](../bench/kv/RESULTS.md)). The 13 layers that attend to the whole context keep their K/V at 3.25
+  bits per value, and the launcher got a `--256k` mode. The numbers are in the header of `launcher/glimmer-stack`.
+- **2026-12-27, K/V in system memory.** Patch `0012` lets the K/V of those 13 layers live in system memory that
+  the card reads in place (`--kv-offload-dir`). It takes 170 MiB (64K) to 675 MiB (256K) off the card with the
+  same output bit for bit. Writing with a long context is slower from there, so the launcher moves only as many
+  layers as the card is short of VRAM for. Results: [`bench/kv-offload/RESULTS.md`](bench/kv-offload/RESULTS.md).
 
 This is one model on one card. Nothing here was tested on other hardware.
 
@@ -183,8 +193,9 @@ neighbouring operations, and the logger adds 1-3 ms to a pass. Decisions were ma
 
 | File | What it is |
 |---|---|
-| `patches/` | The four patches of step 2, for llama.cpp `6a72ead81`. |
-| `launcher/glimmer-stack` | Starts the server on 127.0.0.1:8081 in `--64k` (default) or `--128k`, and stops it with `--stop`. |
+| `patches/` | For llama.cpp `6a72ead81`: `0001`-`0004` are the four patches of step 2, `0005`-`0011` the `q3_kv` cache, `0012` the K/V in system memory. |
+| `launcher/glimmer-stack` | Starts the server on 127.0.0.1:8081 in `--64k` (default), `--128k` or `--256k`, and stops it with `--stop`. |
+| `bench/kv-offload/` | The K/V in system memory: [results](bench/kv-offload/RESULTS.md), [how it was measured](bench/kv-offload/README.md), scripts and result rows. |
 | `bench/results.tsv` | Every result row of both steps, dead ends included. |
 | `bench/kernel-sweeps.txt` | Step 2: pass times by column count for every kernel setting tried, the logits and perplexity comparisons, the kernel comparison and the backend tests. |
 | `bench/bench.py` | The benchmark: chat, code and edit prompts, and long prompts of about 30K, 58K and 110K tokens. |
@@ -217,20 +228,31 @@ Labels of step 1: `F-before` and `F-after` (64K), `H-before-128k` and `H-after-1
     launcher/glimmer-stack --64k
 
 The defaults are `$HOME/models/Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf` and
-`$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf`. The patched server binary is expected in
-`~/.local/opt/glimmer-llama-speed2/bin`; when it is not there the launcher runs the unpatched one from
-`~/.local/opt/glimmer-llama-speed/bin`.
+`$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf`. The server binary with patches
+`0001`-`0012` is expected in `~/.local/opt/glimmer-llama-kvoff/bin`. When it is not there the launcher falls back,
+saying so, to `glimmer-llama-kv` (patches `0001`-`0011`), then `glimmer-llama-speed2` (`0001`-`0004`, 8-bit cache),
+then the unpatched `glimmer-llama-speed`.
 
-- **64K:** loads the drafter when 14,700 MiB of VRAM is free, otherwise starts with n-gram drafting only.
-- **128K:** loads the drafter when 15,100 MiB of VRAM is free, otherwise starts with n-gram drafting only.
+The cache is `q3_kv`. Free VRAM a start needs, in MiB, with the drafter / without it:
+
+| Mode | All 13 whole-context layers in system memory | All on the card |
+|---|---|---|
+| `--64k` | 14,200 / 13,100 | 14,370 / 13,270 |
+| `--128k` | 14,350 / 13,250 | 14,690 / 13,590 |
+| `--256k` | 14,500 / 13,500 | 15,180 / 14,180 |
+
+- **Where the K/V goes:** decided at each start from the free VRAM (`GLIMMER_KVOFF=auto`). The launcher moves as
+  many of the 13 layers to system memory as it takes to fit the drafter with 400 MiB to spare, none when everything
+  fits on the card. `GLIMMER_KVOFF=1` moves all 13, `GLIMMER_KVOFF=0` keeps the K/V on the card.
+- **Drafter:** loaded when the figure above is free, otherwise the start goes with n-gram drafting only.
 - **Start check:** if the server comes up slow with the drafter, it starts again without it.
 - **Switches:** `GLIMMER_DRAFT=ngram` leaves the drafter out, `GLIMMER_DRAFT=0` turns all drafting off,
-  `GLIMMER_BUILD=upstream` runs unpatched b13559, and `GLIMMER_BUILD=old` runs b13257 (`~/.local/opt/glimmer-llama`)
-  with no drafting.
-- **Thin margin:** with the drafter about 700 MiB of VRAM stay free at 64K and 190-290 MiB at 128K, with a desktop
-  that holds 1,150 MiB (on 2026-12-20, with a fuller desktop, 250-450 MiB at 64K). In a test at 64K where another
-  program asked for 700 MiB, the server kept its speed and the other program got system memory for the rest. That
-  test was not repeated at 128K.
+  `GLIMMER_KV=q4_kv` and `GLIMMER_KV=q8_0` change the cache type (`q8_0` has no `--256k`), `GLIMMER_BUILD=kv`,
+  `speed2`, `upstream` and `old` run the older builds.
+- **Thin margin (8-bit cache, step 2):** with the drafter about 700 MiB of VRAM stay free at 64K and 190-290 MiB at
+  128K, with a desktop that holds 1,150 MiB (on 2026-12-20, with a fuller desktop, 250-450 MiB at 64K). In a test at
+  64K where another program asked for 700 MiB, the server kept its speed and the other program got system memory
+  for the rest. That test was not repeated at 128K.
 
 The launcher listens on loopback only. Put authentication in front of it before reaching it from another machine.
 
@@ -243,7 +265,7 @@ The launcher listens on loopback only. Put authentication in front of it before 
     cmake --build build --target llama-server llama-quantize
     ./build/bin/llama-quantize dflash-Muse-Glimmer-1.5-30B-BF16.gguf dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf Q3_K_S
 
-To install it where the launcher looks, copy `build/bin` to `~/.local/opt/glimmer-llama-speed2/bin`.
+To install it where the launcher looks, copy `build/bin` to `~/.local/opt/glimmer-llama-kvoff/bin`.
 The benchmark reads source files of llama.cpp as prompt text; set `LLAMA_CPP_SRC` to that clone. The step 2 scripts
 expect an unpatched build in `$GLIMMER_WORK/base` and a patched one in `$GLIMMER_WORK/dev` (`bench/env.sh`).
 

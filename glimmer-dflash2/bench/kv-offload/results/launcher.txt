@@ -1,0 +1,47 @@
+# run/launchertest.sh under gpu.sh: the launcher of this repository on port 8093 with the build of patches 0001-0012,
+# 2026-12-27, desktop at 1,312 MiB of VRAM. server: its VRAM and system memory on the card after the start check.
+== 256k-auto:  glimmer-stack --256k (14991 MiB of VRAM free)
+   K/V cache: 11 of the 13 whole-context layers in system memory (576 MiB of RAM), read in place by the card (15006 MiB of VRAM free, 400 kept spare where the layers allow)
+   VRAM: 15006 MiB free now; Glimmer 256k needs 14604
+   starting llama-server (Glimmer, mode: 256k, ctx 262144, KV cache: q3_kv, thinking: medium, drafting: drafter)...
+   start check: OK (prompt speed 810 tok/s, 782 MiB VRAM free)
+   Glimmer is up on 127.0.0.1:8093 (mode: 256k, with the drafter)
+   server: vram 14208 MiB  gtt 777 MiB | LLAMA_KV_OFFLOAD_LAYERS=11 | --kv-offload-dir ~/.cache/glimmer-llama-kv-offload
+   answer: '391' | 71.48161532565832 tok/s
+   Glimmer stopped
+== 128k-auto:  glimmer-stack --128k (14991 MiB of VRAM free)
+   K/V cache: 4 of the 13 whole-context layers in system memory (105 MiB of RAM), read in place by the card (14991 MiB of VRAM free, 400 kept spare where the layers allow)
+   VRAM: 14991 MiB free now; Glimmer 128k needs 14585
+   starting llama-server (Glimmer, mode: 128k, ctx 131072, KV cache: q3_kv, thinking: medium, drafting: drafter)...
+   start check: OK (prompt speed 805 tok/s, 717 MiB VRAM free)
+   Glimmer is up on 127.0.0.1:8093 (mode: 128k, with the drafter)
+   server: vram 14273 MiB  gtt 244 MiB | LLAMA_KV_OFFLOAD_LAYERS=4 | --kv-offload-dir ~/.cache/glimmer-llama-kv-offload
+   answer: '391' | 70.54535478434677 tok/s
+   Glimmer stopped
+== 64k-auto:  glimmer-stack --64k (14991 MiB of VRAM free)
+   K/V cache: on the card (it fits there with 14991 MiB of VRAM free)
+   VRAM: 14991 MiB free now; Glimmer 64k needs 14370
+   starting llama-server (Glimmer, mode: 64k, ctx 65536, KV cache: q3_kv, thinking: medium, drafting: drafter)...
+   start check: OK (prompt speed 803 tok/s, 840 MiB VRAM free)
+   Glimmer is up on 127.0.0.1:8093 (mode: 64k, with the drafter)
+   server: vram 14151 MiB  gtt 108 MiB | no LLAMA_KV_OFFLOAD_* set | no --kv-offload-dir
+   answer: '391' | 71.38197486164785 tok/s
+   Glimmer stopped
+== 64k-all: GLIMMER_KVOFF=1 glimmer-stack --64k (14991 MiB of VRAM free)
+   K/V cache: 13 of the 13 whole-context layers in system memory (170 MiB of RAM), read in place by the card (GLIMMER_KVOFF=1)
+   VRAM: 14991 MiB free now; Glimmer 64k needs 14200
+   starting llama-server (Glimmer, mode: 64k, ctx 65536, KV cache: q3_kv, thinking: medium, drafting: drafter)...
+   start check: OK (prompt speed 794 tok/s, 1010 MiB VRAM free)
+   Glimmer is up on 127.0.0.1:8093 (mode: 64k, with the drafter)
+   server: vram 13981 MiB  gtt 278 MiB | no LLAMA_KV_OFFLOAD_* set | --kv-offload-dir ~/.cache/glimmer-llama-kv-offload
+   answer: '391' | 69.95656863030868 tok/s
+   Glimmer stopped
+== 256k-card: GLIMMER_KVOFF=0 glimmer-stack --256k (14991 MiB of VRAM free)
+   K/V cache: on the card (GLIMMER_KVOFF=0)
+   VRAM: 14991 MiB free now; the drafter needs 15180, so this start goes without it (slower writing)
+   starting llama-server (Glimmer, mode: 256k, ctx 262144, KV cache: q3_kv, thinking: medium, drafting: ngram)...
+   start check: OK (prompt speed 961 tok/s, 1198 MiB VRAM free)
+   Glimmer is up on 127.0.0.1:8093 (mode: 256k, n-gram drafting only)
+   server: vram 13792 MiB  gtt 350 MiB | no LLAMA_KV_OFFLOAD_* set | no --kv-offload-dir
+   answer: '391' | 38.965593381044535 tok/s
+   Glimmer stopped

@@ -1,0 +1,675 @@
+From a255faa03dac3826f68484ca4484d49e2a589f96 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 10:01:51 -0600
+Subject: [PATCH] llama, vulkan: --kv-offload-dir keeps the K/V of the
+ whole-context layers of a sliding-window model in system memory that the GPU
+ reads in place
+
+A sliding-window (iswa) model keeps two caches: a small one of n_swa + n_ubatch cells for the layers that look
+back n_swa tokens, and one of the size of the context for the layers that attend to all of it. With
+--kv-offload-dir on a discrete GPU with the Vulkan backend the second one goes to system memory that the driver
+allocates and the GPU reads in place, when the RAM can hold it. The stores and flash attention run on the GPU
+exactly as with K/V on the device, and the F16 window of a q2_kv/q3_kv/q4_kv cache stays on the device.
+
+- ggml-vulkan: a second buffer type per device, <device>_Sysmem, on a host-visible memory type that is not
+  device local (RADV: the GTT heap). The proc "ggml_backend_dev_sysmem_buffer_type" returns it, null on an
+  integrated GPU or without such a memory type. This part is patch 0012 of the Qwen4 series unchanged.
+- --kv-offload-dir, llama_context_params.kv_offload_dir: the flag and field of upstream #34174, which this base
+  (b13559) does not have. Upstream maps a file in the directory for the K/V of sparse attention layers and
+  gathers rows on the CPU. This build has no file and writes nothing to the directory: the K/V goes to the
+  system-memory buffer, or stays on the device when the device has none or when K/V + 4 GiB do not fit in the
+  available RAM. LLAMA_KV_OFFLOAD_PINNED=0 keeps it on the device, =1 skips the RAM check.
+- LLAMA_KV_OFFLOAD_LAYERS=n moves the first n layers of the cache only. These layers do dense attention: every
+  pass reads the whole used K/V of a layer, which is slower from system memory than from the device (Muse
+  Glimmer on an RX 9070 XT, 243,500 tokens in the context: 60 ms a pass with the 13 layers on the device, 73
+  with 6 of them in system memory, 88 with all 13). A launcher moves no more layers than the device is short
+  of memory for.
+- llama_kv_cache_iswa passes the flag to its whole-context cache only. The sliding-window cache, a drafter's
+  cache and the window stay on the device. A model without a sliding window refuses the flag, as upstream does
+  for a model without sparse attention layers. The memory breakdown counts the buffer as host memory.
+---
+ common/arg.cpp                               |  8 +++
+ common/common.cpp                            |  2 +
+ common/common.h                              |  2 +
+ common/speculative.cpp                       |  2 +
+ ggml/include/ggml-backend.h                  |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp | 35 ++++++++-
+ ggml/src/ggml-vulkan/ggml-vulkan-common.h    |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h     |  3 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp         | 29 +++++++-
+ include/llama.h                              |  4 ++
+ src/llama-context.cpp                        | 12 ++++
+ src/llama-cparams.h                          |  3 +
+ src/llama-kv-cache-iswa.cpp                  | 16 +++--
+ src/llama-kv-cache-iswa.h                    | 10 ++-
+ src/llama-kv-cache.cpp                       | 76 ++++++++++++++++++--
+ src/llama-kv-cache.h                         | 15 +++-
+ src/llama-memory.h                           |  3 +
+ src/llama-model.cpp                          |  3 +-
+ 18 files changed, 208 insertions(+), 19 deletions(-)
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 42086503a..1e424314c 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -1763,6 +1763,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.kv_unified = value;
+         }
+     ).set_env("LLAMA_ARG_KV_UNIFIED").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_BATCHED, LLAMA_EXAMPLE_BENCH, LLAMA_EXAMPLE_PARALLEL, LLAMA_EXAMPLE_SPECULATIVE}));
++    add_opt(common_arg(
++        {"--kv-offload-dir"}, "DIR",
++        "keep the K/V of the layers that attend to the whole context of a sliding-window model in system memory that the GPU reads in place "
++        "(Vulkan on a discrete GPU; it stays on the device when the RAM cannot hold it; DIR is not written to in this build; default: off)",
++        [](common_params & params, const std::string & value) {
++            params.kv_offload_dir = value;
++        }
++    ).set_env("LLAMA_ARG_KV_OFFLOAD_DIR"));
+     add_opt(common_arg(
+         {"--cache-idle-slots"},
+         {"--no-cache-idle-slots"},
+diff --git a/common/common.cpp b/common/common.cpp
+index 7fd7cb119..cfb4b299e 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -2243,6 +2243,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+ 
++    cparams.kv_offload_dir = params.kv_offload_dir.empty() ? nullptr : params.kv_offload_dir.c_str();
++
+     return cparams;
+ }
+ 
+diff --git a/common/common.h b/common/common.h
+index 57c1e6f95..93bcda5da 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -610,6 +610,8 @@ struct common_params {
+     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+     bool kv_unified        = false; // enable unified KV cache
+ 
++    std::string kv_offload_dir; // K/V of the whole-context layers of a sliding-window model in system memory that the GPU reads in place, empty = off
++
+     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
+     bool verbose_prompt    = false; // print prompt tokens before generation
+     bool display_prompt    = true;  // print prompt before generation
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 79ca8d56b..ecdac1368 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -3228,6 +3228,8 @@ common_params common_base_params_to_speculative(const common_params & params) {
+         result.model                 = params_spec.mparams;
+         result.n_gpu_layers          = params_spec.n_gpu_layers;
+         result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
++        // K/V in system memory is for the target model
++        result.kv_offload_dir.clear();
+ 
+         // a draft pinned to a single device doesn't need the meta wrapper an inherited -sm tensor would give it
+         // (the device list is null-terminated, so a single device means size 2)
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 2c8434b8c..2844a3b61 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -234,6 +234,8 @@ extern "C" {
+     typedef void                         (*ggml_backend_set_n_threads_t)(ggml_backend_t backend, int n_threads);
+     // Get additional buffer types provided by the device (returns a NULL-terminated array)
+     typedef ggml_backend_buffer_type_t * (*ggml_backend_dev_get_extra_bufts_t)(ggml_backend_dev_t device);
++    // "ggml_backend_dev_sysmem_buffer_type": buffer type in host memory that a discrete GPU reads in place (null if it has none)
++    typedef ggml_backend_buffer_type_t   (*ggml_backend_dev_sysmem_buffer_type_t)(ggml_backend_dev_t device);
+     // Preprocess a graph before scheduling, e.g. to prefetch supports_op results for all nodes so that later calls are cheap
+     typedef void                         (*ggml_backend_dev_graph_preprocess_t)(ggml_backend_dev_t device, const struct ggml_cgraph * graph);
+     // Set the abort callback for the backend
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+index 88d3fd98d..9d0745b92 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -36,13 +36,15 @@ ggml_backend_buffer_type_i ggml_backend_vk_buffer_type_interface = {
+     /* .is_host             = */ NULL,
+ };
+ 
+-static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDeviceMemoryProperties* mem_props, vk::MemoryRequirements* mem_req, vk::MemoryPropertyFlags flags) {
++static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDeviceMemoryProperties* mem_props, vk::MemoryRequirements* mem_req, vk::MemoryPropertyFlags flags,
++                                                            vk::MemoryPropertyFlags forbidden_flags = {}) {
+     std::vector<uint32_t> indices;
+ 
+     for (uint32_t i = 0; i < mem_props->memoryTypeCount; ++i) {
+         vk::MemoryType memory_type = mem_props->memoryTypes[i];
+         if ((mem_req->memoryTypeBits & ((uint64_t)1 << i)) &&
+             (flags & memory_type.propertyFlags) == flags &&
++            !(forbidden_flags & memory_type.propertyFlags) &&
+             mem_props->memoryHeaps[memory_type.heapIndex].size >= mem_req->size) {
+             indices.push_back(i);
+         }
+@@ -51,7 +53,7 @@ static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDe
+ }
+ 
+ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std::initializer_list<vk::MemoryPropertyFlags> & req_flags_list,
+-                                       void *import_ptr = nullptr) {
++                                       void *import_ptr = nullptr, vk::MemoryPropertyFlags forbidden_flags = {}) {
+     VK_LOG_DEBUG("ggml_vk_create_buffer(" << device->name << ", " << size << ", " << to_string(req_flags_list.begin()[0]) << ", " << to_string(req_flags_list.begin()[req_flags_list.size()-1]) << ")");
+     if (size > device->max_buffer_size) {
+         throw vk::OutOfDeviceMemoryError("Requested buffer size exceeds device buffer size limit");
+@@ -147,7 +149,7 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
+         for (auto it = req_flags_list.begin(); it != req_flags_list.end(); it++) {
+             const auto & req_flags = *it;
+ 
+-            const std::vector<uint32_t> memory_type_indices = ggml_vk_find_memory_properties(&mem_props, &mem_req, req_flags);
++            const std::vector<uint32_t> memory_type_indices = ggml_vk_find_memory_properties(&mem_props, &mem_req, req_flags, forbidden_flags);
+ 
+             if (memory_type_indices.empty()) {
+                 continue;
+@@ -255,6 +257,33 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
+     return buf;
+ }
+ 
++// host memory that a discrete GPU reads in place: host visible, and not on a device-local heap
++bool ggml_vk_has_sysmem(const vk::PhysicalDevice & physical_device) {
++    const vk::PhysicalDeviceMemoryProperties mem_props = physical_device.getMemoryProperties();
++    const vk::MemoryPropertyFlags hv = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
++    for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
++        const vk::MemoryType & t = mem_props.memoryTypes[i];
++        if ((t.propertyFlags & hv) == hv && !(t.propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal) &&
++                !(mem_props.memoryHeaps[t.heapIndex].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++vk_buffer ggml_vk_create_buffer_sysmem(vk_device& device, size_t size) {
++    try {
++        return ggml_vk_create_buffer(device, size,
++            {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
++             vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent},
++            nullptr, vk::MemoryPropertyFlagBits::eDeviceLocal);
++    } catch (const vk::SystemError& e) {
++        std::cerr << "ggml_vulkan: System memory allocation of size " << size << " failed." << std::endl;
++        std::cerr << "ggml_vulkan: " << e.what() << std::endl;
++        throw e;
++    }
++}
++
+ void ggml_vk_destroy_buffer(vk_buffer& buf) {
+     if (buf == nullptr) {
+         return;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index a5eee9c85..af963caae 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -52,6 +52,8 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
+ // buffers
+ vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::MemoryPropertyFlags req_flags, vk::MemoryPropertyFlags fallback_flags = vk::MemoryPropertyFlags(0));
+ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size);
++vk_buffer ggml_vk_create_buffer_sysmem(vk_device& device, size_t size);
++bool ggml_vk_has_sysmem(const vk::PhysicalDevice & physical_device);
+ void ggml_vk_destroy_buffer(vk_buffer& buf);
+ void * ggml_vk_host_malloc(size_t size);
+ void ggml_vk_host_free(void * ptr);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index dd0c45e11..1e02ce82d 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -391,6 +391,7 @@ typedef std::weak_ptr<vk_buffer_struct> vk_buffer_ref;
+ struct ggml_backend_vk_buffer_type_context {
+     std::string name;
+     vk_device device;
++    bool sysmem = false; // buffers in host memory that the device reads in place
+ };
+ 
+ struct vk_command_buffer {
+@@ -1209,6 +1210,8 @@ struct vk_device_struct {
+     vk_buffer iq_grid_buf;
+ 
+     ggml_backend_buffer_type buffer_type;
++    // discrete GPU: buffers in host memory that the device reads in place (context is null without such a memory type)
++    ggml_backend_buffer_type buffer_type_sysmem;
+ 
+     bool disable_fusion;
+     std::atomic<bool> fusion_stats_enabled {false};
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index f2d0abb22..98b1a11be 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6543,6 +6543,11 @@ vk_device ggml_vk_get_device(size_t idx) {
+             /* .context  = */ new ggml_backend_vk_buffer_type_context{ device->name, device },
+         };
+ 
++        device->buffer_type_sysmem = device->buffer_type;
++        device->buffer_type_sysmem.context = !device->uma && ggml_vk_has_sysmem(device->physical_device)
++            ? new ggml_backend_vk_buffer_type_context{ device->name + "_Sysmem", device, true }
++            : nullptr;
++
+         device->idx = idx;
+ 
+         device->serialize_submissions = getenv("GGML_VK_SERIALIZE_SUBMISSIONS") != nullptr;
+@@ -17092,7 +17097,7 @@ ggml_backend_buffer_t ggml_backend_vk_buffer_type_alloc_buffer(ggml_backend_buff
+ 
+     vk_buffer dev_buffer = nullptr;
+     try {
+-        dev_buffer = ggml_vk_create_buffer_device(ctx->device, size);
++        dev_buffer = ctx->sysmem ? ggml_vk_create_buffer_sysmem(ctx->device, size) : ggml_vk_create_buffer_device(ctx->device, size);
+     } catch (const vk::SystemError& e) {
+         return nullptr;
+     }
+@@ -17217,11 +17222,18 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
+     return &ctx->device->buffer_type;
+ }
+ 
++// a buffer type of this backend's device: the default one, or the one in host memory that the device reads in place
++static bool ggml_backend_vk_is_device_buffer_type(ggml_backend_t backend, ggml_backend_buffer_type_t buft) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++
++    return buft == &ctx->device->buffer_type || buft == &ctx->device->buffer_type_sysmem;
++}
++
+ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_is_device_buffer_type(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -17284,7 +17296,7 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     VK_LOG_DEBUG("ggml_backend_vk_get_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
++    GGML_ASSERT((ggml_backend_vk_is_device_buffer_type(backend, tensor->buffer->buft) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+ 
+     if (size == 0) {
+         return;
+@@ -20745,6 +20757,14 @@ ggml_backend_buffer_t ggml_backend_vk_device_buffer_from_host_ptr(ggml_backend_d
+     return ret;
+ }
+ 
++// proc "ggml_backend_dev_sysmem_buffer_type": the buffer type in host memory that the device reads in place, or null
++static ggml_backend_buffer_type_t ggml_backend_vk_device_get_sysmem_buffer_type(ggml_backend_dev_t dev) {
++    ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
++    auto device = ggml_vk_get_device(ctx->device);
++
++    return device->buffer_type_sysmem.context ? &device->buffer_type_sysmem : nullptr;
++}
++
+ static const struct ggml_backend_device_i ggml_backend_vk_device_i = {
+     /* .get_name             = */ ggml_backend_vk_device_get_name,
+     /* .get_description      = */ ggml_backend_vk_device_get_description,
+@@ -20835,6 +20855,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+         return (void *) ggml_backend_vk_comm_allreduce_tensor;
+     }
+ #endif
++    if (strcmp(name, "ggml_backend_dev_sysmem_buffer_type") == 0) {
++        return (void *) ggml_backend_vk_device_get_sysmem_buffer_type;
++    }
+     if (strcmp(name, "ggml_backend_fusion_get") == 0) {
+         return (void *) ggml_backend_vk_fusion_get;
+     }
+diff --git a/include/llama.h b/include/llama.h
+index a827f525c..700e7de63 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -410,6 +410,10 @@ extern "C" {
+         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
+         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+ 
++        // not nullptr or empty: keep the K/V of the whole-context layers of a sliding-window model in system memory
++        // that the GPU reads in place. The directory is not written to in this build [EXPERIMENTAL]
++        const char * kv_offload_dir;
++
+         // Abort callback
+         // if it returns true, execution of llama_decode() will be aborted
+         // currently works only with CPU execution
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 13548f09d..070696641 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -394,6 +394,11 @@ llama_context::llama_context(
+ 
+     cparams.op_offload     = params.op_offload;
+     cparams.kv_unified     = params.kv_unified;
++
++    if (params.kv_offload_dir != nullptr && params.kv_offload_dir[0] != '\0') {
++        // the memory of the model decides which layers it covers, see the check after create_memory
++        cparams.kv_offload_dir = params.kv_offload_dir;
++    }
+     cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
+ 
+     // the Hy4 flash pools gather their members from a single KV stream
+@@ -579,6 +584,12 @@ llama_context::llama_context(
+         };
+ 
+         memory.reset(model.create_memory(params_mem, cparams));
++
++        // a model whose memory has no such layer does not support it (a drafter may have none)
++        if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
++                (!memory || memory->n_layers_in_file() == 0)) {
++            throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
++        }
+     }
+ 
+     // init backends
+@@ -4912,6 +4923,7 @@ llama_context_params llama_context_default_params() {
+         /*.type_v                      =*/ GGML_TYPE_F16,
+         /*.moe_cache_size              =*/ 0,
+         /*.moe_cache_cpu_share         =*/ 0.0f,
++        /*.kv_offload_dir              =*/ nullptr,
+         /*.abort_callback              =*/ nullptr,
+         /*.abort_callback_data         =*/ nullptr,
+         /*.embeddings                  =*/ false,
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 1f7725c55..73f093779 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -3,6 +3,7 @@
+ #include "llama.h"
+ 
+ #include <cstdint>
++#include <string>
+ #include <vector>
+ 
+ #define LLAMA_MAX_SEQ 256
+@@ -62,6 +63,8 @@ struct llama_cparams {
+     size_t moe_cache_size;
+     float  moe_cache_cpu_share;
+ 
++    std::string kv_offload_dir; // not empty: K/V of the whole-context layers of a sliding-window model in system memory that the GPU reads in place
++
+     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+     bool embeddings_layer_inp_dev;  // write enabled layer inputs to a device buffer instead of host
+     bool embeddings_layer_inp_attn; // extract the input of the layer's attention instead of the layer input
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 100cec2dd..bb622378c 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -30,9 +30,10 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) :
++    const  layer_share_cb & share,
++               const char * mmap_dir) :
+     llama_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
+-            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share) {
++            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share, mmap_dir) {
+ }
+ 
+ llama_kv_cache_iswa::llama_kv_cache_iswa(
+@@ -51,7 +52,8 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) : unified(unified) {
++    const  layer_share_cb & share,
++               const char * mmap_dir) : unified(unified) {
+ 
+     // chain filters
+     const layer_filter_cb filter_base = [&](int32_t il) {
+@@ -96,10 +98,12 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+         mem_other_swa = static_cast<llama_kv_cache_iswa *>(mem_other)->get_swa();
+     }
+ 
++    // --kv-offload-dir covers this cache: it grows with the context. The sliding-window cache below stays on the
++    // device: it holds n_swa + n_ubatch cells whatever the context
+     kv_base = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+             v_trans, offload, unified, size_base, n_seq_max,
+-            0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share);
++            0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share, "", false, mmap_dir);
+ 
+     // The sliding-window cache holds n_swa + n_ubatch cells whatever the context, and every one of them is recent.
+     // The K/V types below 4 bits save little there and cost the most, so beside a main cache of those types it
+@@ -197,6 +201,10 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache_iswa::memory_breakdo
+     return mb;
+ }
+ 
++uint32_t llama_kv_cache_iswa::n_layers_in_file() const {
++    return kv_base->n_layers_in_file();
++}
++
+ llama_memory_context_ptr llama_kv_cache_iswa::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
+     // first try simple split
+     do {
+diff --git a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+index 65aba2af7..30933cbc0 100644
+--- a/src/llama-kv-cache-iswa.h
++++ b/src/llama-kv-cache-iswa.h
+@@ -28,7 +28,9 @@ public:
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++        // --kv-offload-dir: K/V of the layers that attend to the whole context in system memory, see llama_kv_cache
++                 const char *   mmap_dir = nullptr);
+ 
+     llama_kv_cache_iswa(
+             const llama_model & model,
+@@ -46,7 +48,9 @@ public:
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++        // --kv-offload-dir: K/V of the layers that attend to the whole context in system memory, see llama_kv_cache
++                 const char *   mmap_dir = nullptr);
+ 
+     ~llama_kv_cache_iswa() = default;
+ 
+@@ -78,6 +82,8 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    uint32_t n_layers_in_file() const override;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 39fcabc23..5501dc854 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -4,6 +4,7 @@
+ #include "llama-io.h"
+ #include "llama-model.h"
+ #include "llama-context.h"
++#include "llama-ext.h"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -80,7 +81,8 @@ llama_kv_cache::llama_kv_cache(
+     const  layer_reuse_cb & reuse,
+     const  layer_share_cb & share,
+                const char * name_tag,
+-                     bool   is_indexer) :
++                     bool   is_indexer,
++               const char * mmap_dir) :
+     model(model), hparams(hparams), v_trans(v_trans),
+     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_swa(n_swa), is_indexer(is_indexer),
+     attn_rot_bufs(no_alloc), swa_type(swa_type), ctxs_bufs(no_alloc),
+@@ -99,6 +101,54 @@ llama_kv_cache::llama_kv_cache(
+         }
+     }
+ 
++    // --kv-offload-dir: the K/V of this cache's layers goes to system memory that the GPU of the layers reads in
++    // place, so the stores and the attention run on the GPU as with K/V on the device. This build has no mapped
++    // file (upstream #34174) to fall back to: the K/V stays on the device when the device has no such buffer type,
++    // or when the RAM cannot hold the K/V and 4 GiB more. LLAMA_KV_OFFLOAD_PINNED=0 keeps it on the device,
++    // =1 skips the RAM check. A no-alloc load decides the same way, so --fit counts the K/V as host memory.
++    // LLAMA_KV_OFFLOAD_LAYERS=n covers the first n layers of the cache only: a pass of dense attention reads the
++    // whole K/V of a layer, which is slower from system memory than from the device, so a launcher moves no more
++    // layers than the device is short of memory for
++    if (!other && mmap_dir != nullptr && mmap_dir[0] != '\0' && !is_indexer && name_tag[0] == '\0') {
++        size_t size = 0;
++        ggml_backend_dev_t dev = nullptr;
++        bool one_dev = true;
++        const char * env_layers = getenv("LLAMA_KV_OFFLOAD_LAYERS");
++        const size_t n_layers_max = env_layers != nullptr ? (size_t) std::max(1, atoi(env_layers)) : SIZE_MAX;
++        for (uint32_t il = 0; il < hparams.n_layer_all; il++) {
++            if (!hparams.has_kv(il) || (filter && !filter(il)) || kv_file_layers.size() >= n_layers_max) {
++                continue;
++            }
++            kv_file_layers.insert((int32_t) il);
++            size += ggml_row_size(type_k, hparams.n_embd_k_gqa(il))*kv_size*n_stream;
++            size += hparams.is_mla() ? 0 : ggml_row_size(type_v, hparams.n_embd_v_gqa(il))*kv_size*n_stream;
++            one_dev = one_dev && (dev == nullptr || dev == model.dev_layer(il));
++            dev = model.dev_layer(il);
++        }
++
++        ggml_backend_buffer_type_t buft = nullptr;
++        if (offload && dev != nullptr && one_dev && !v_trans) {
++            auto * fn = (ggml_backend_dev_sysmem_buffer_type_t)
++                ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_sysmem_buffer_type");
++            buft = fn ? fn(dev) : nullptr;
++        }
++        if (buft != nullptr) {
++            const char * env = getenv("LLAMA_KV_OFFLOAD_PINNED");
++            const size_t avail  = llama_get_memory_available();
++            const size_t margin = (size_t) 4 << 30;
++            const bool   fits   = avail > 0 && size + margin <= avail;
++            if (env != nullptr ? atoi(env) != 0 : fits) {
++                kv_pinned_buft = buft;
++            } else if (env == nullptr && !no_alloc) {
++                LLAMA_LOG_WARN("%s: K/V of %.0f MiB + 4 GiB do not fit in the %.0f MiB of available RAM: keeping it on the device\n", __func__,
++                        size/1024.0/1024.0, avail/1024.0/1024.0);
++            }
++        } else if (!kv_file_layers.empty() && !no_alloc) {
++            LLAMA_LOG_WARN("%s: no system memory that the device reads in place for the K/V of %zu layers: keeping it %s\n", __func__,
++                    kv_file_layers.size(), offload ? "on the device" : "on the CPU");
++        }
++    }
++
+     // K/V window: only next to the K/V cache types, whose flash attention kernels read it
+     {
+         auto is_kv_type = [](ggml_type t) { return t == GGML_TYPE_Q2_KV || t == GGML_TYPE_Q3_KV || t == GGML_TYPE_Q4_KV; };
+@@ -244,7 +294,10 @@ llama_kv_cache::llama_kv_cache(
+ 
+         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
+ 
+-        ggml_context * ctx = ctx_for_buft(buft);
++        // K/V in system memory that the device reads in place
++        const bool pinned = kv_pinned_buft != nullptr && kv_file_layers.count((int32_t) il) > 0;
++
++        ggml_context * ctx = ctx_for_buft(pinned ? kv_pinned_buft : buft);
+         if (!ctx) {
+             throw std::runtime_error("failed to create ggml context for kv cache");
+         }
+@@ -271,7 +324,12 @@ llama_kv_cache::llama_kv_cache(
+         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
+ 
+         if (n_win > 0 && has_k && has_v) {
+-            ggml_tensor * win = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, (int64_t) (n_embd_k_gqa + n_embd_v_gqa)*(n_win + 1));
++            // the window of a layer in system memory stays on the device
++            ggml_context * ctx_win = pinned ? ctx_for_buft(buft) : ctx;
++            if (!ctx_win) {
++                throw std::runtime_error("failed to create ggml context for kv cache");
++            }
++            ggml_tensor * win = ggml_new_tensor_1d(ctx_win, GGML_TYPE_F16, (int64_t) (n_embd_k_gqa + n_embd_v_gqa)*(n_win + 1));
+             ggml_format_name(win, "cache_%swin_l%d", name_tag, il);
+             layers.back().win = win;
+         }
+@@ -303,9 +361,11 @@ llama_kv_cache::llama_kv_cache(
+ 
+     // allocate the tensors and initialize the buffers to avoid NaNs in the padding
+     for (auto & [buft, ctx] : ctx_map) {
+-        ggml_backend_buffer_t buf = ctxs_bufs.emplace(std::move(ctx), buft, "kv cache");
++        const bool pinned = buft == kv_pinned_buft;
++        ggml_backend_buffer_t buf = ctxs_bufs.emplace(std::move(ctx), buft, pinned ? "kv cache in system memory" : "kv cache");
+ 
+-        LLAMA_LOG_INFO("%s: %10s KV buffer size = %8.2f MiB\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0);
++        LLAMA_LOG_INFO("%s: %10s KV buffer size = %8.2f MiB%s\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
++                pinned ? " (system memory read in place by the device)" : "");
+     }
+ 
+     {
+@@ -796,6 +856,12 @@ llama_pos llama_kv_cache::seq_pos_max(llama_seq_id seq_id) const {
+ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown() const {
+     auto ret = ctxs_bufs.memory_breakdown();
+ 
++    // pinned K/V is host memory, whatever device reads it
++    if (auto it = ret.find(kv_pinned_buft); kv_pinned_buft != nullptr && it != ret.end()) {
++        ret[ggml_backend_cpu_buffer_type()] += it->second;
++        ret.erase(it);
++    }
++
+     for (const auto & [buft, size] : attn_rot_bufs.memory_breakdown()) {
+         ret[buft] += size;
+     }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 11316246b..488d2d366 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -5,6 +5,7 @@
+ #include "llama-kv-cells.h"
+ #include "llama-memory.h"
+ 
++#include <set>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -116,7 +117,10 @@ public:
+         // a model can hold more than one cache, so the tensor names have to stay unique
+                  const char *   name_tag = "",
+         // lightning indexer keys are rotated with the indexer RoPE parameters
+-                       bool   is_indexer = false);
++                       bool   is_indexer = false,
++        // --kv-offload-dir, not null or empty: keep the K/V in system memory that the device of the layers reads in place.
++        // The name is upstream's (#34174), which maps a file in this dir; this build has no file and writes nothing there
++                 const char *   mmap_dir = nullptr);
+ 
+     ~llama_kv_cache() = default;
+ 
+@@ -148,6 +152,8 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    uint32_t n_layers_in_file() const override { return (uint32_t) kv_file_layers.size(); }
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+@@ -369,6 +375,13 @@ private:
+     // this is the SWA type of the cache - not to be confused with the model SWA type
+     const llama_swa_type swa_type = LLAMA_SWA_TYPE_NONE;
+ 
++    // the layers that --kv-offload-dir covers
++    std::set<int32_t>            kv_file_layers;
++    // the buffer type of system memory that the device of those layers reads in place, null: their K/V is on the device
++    // env: LLAMA_KV_OFFLOAD_PINNED (0 = on the device, 1 = system memory without the RAM check),
++    //      LLAMA_KV_OFFLOAD_LAYERS (the first n layers of the cache only, default all)
++    ggml_backend_buffer_type_t   kv_pinned_buft = nullptr;
++
+     // ggml contexts for the KV cache along with the allocated backend buffers:
+     llama_memory_bufs ctxs_bufs;
+ 
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+index 37d01ed11..87687f31f 100644
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -150,6 +150,9 @@ struct llama_memory_i {
+ 
+     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
+ 
++    // number of layers that --kv-offload-dir covers (the name is upstream's, whose K/V goes to a mapped file)
++    virtual uint32_t n_layers_in_file() const { return 0; }
++
+     //
+     // state write/read
+     //
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index fe3cb0001..fde695b46 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3219,7 +3219,8 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
+                 layers.share ? llama_get_memory(cparams.ctx_other) : nullptr,
+                 filter,
+                 layers.reuse,
+-                layers.share);
++                layers.share,
++                cparams.kv_offload_dir.empty() ? nullptr : cparams.kv_offload_dir.c_str());
+     }
+ 
+     GGML_ASSERT(!hparams.is_swa_any());
+-- 
+2.98.0
+

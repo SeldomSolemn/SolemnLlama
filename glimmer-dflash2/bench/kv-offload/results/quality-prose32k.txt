@@ -1,0 +1,28 @@
+# run/kveval.sh prose32k 32768 4 off pinned pinned6 base: llama-kv-eval, 4 chunks of 32,768 tokens of the document
+# text, the last 16,384 of each scored (65,536 tokens), q3_kv. base = the build of patches 0001-0011.
+off: running ppl 1.9514 over 65536 tokens
+pinned: running ppl 1.9514 over 65536 tokens
+pinned6: running ppl 1.9514 over 65536 tokens
+base: running ppl 1.9514 over 65536 tokens
+
+# bench/kv/analysis/kvcmp.py eval/prose32k off pinned pinned6 base (reference: off)
+# eval/prose32k: reference off, 4 chunk(s) of 32768, 65536 scored tokens, ppl 1.9514
+run                   ppl      dNLL      +-   KL mean   KL p99    top1   flipHC
+pinned             1.9514   0.00000 0.00000   0.00000   0.0000  1.0000  0.00000
+pinned6            1.9514   0.00000 0.00000   0.00000   0.0000  1.0000  0.00000
+base               1.9514   0.00000 0.00000   0.00000   0.0000  1.0000  0.00000
+
+# cmp of the .kve files against off.kve (log-probabilities of the true token and of the 32 most likely tokens
+# at every scored position)
+pinned.kve: the same bytes as off.kve (17563668 bytes)
+pinned6.kve: the same bytes as off.kve (17563668 bytes)
+base.kve: the same bytes as off.kve (17563668 bytes)
+
+# run/cmpgreedy.py: the temperature 0 texts of two rounds (code prompt, summary of the document, fact answers)
+A-off-64k-d vs A-pin-64k-d: code: same (1728 chars) | summary: same (1123 chars) | facts: 8 of 8 answers the same
+B-off-256k-d vs B-pin-256k-d: code: same (1728 chars) | summary: same (961 chars) | facts: 8 of 8 answers the same
+B-off-128k-d vs B-pin-128k-d: code: same (1728 chars) | summary: same (1009 chars) | facts: 8 of 8 answers the same
+B-off-256k-n vs B-pin-256k-n: code: same (1689 chars) | summary: same (1065 chars) | facts: 8 of 8 answers the same
+B-off-128k-n vs B-pin-128k-n: code: same (1689 chars) | summary: same (1152 chars) | facts: 8 of 8 answers the same
+B-off-64k-n vs B-pin-64k-n: code: same (1689 chars) | summary: same (1116 chars) | facts: 8 of 8 answers the same
+B-pin-256k-d vs D-pin6-256k-d: code: same (1728 chars) | summary: same (961 chars) | facts: 8 of 8 answers the same
