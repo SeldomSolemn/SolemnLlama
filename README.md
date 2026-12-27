@@ -4,6 +4,28 @@ Patches and build recipe for a tuned `llama-server` (Vulkan) that runs a Qwen4-3
 head on one 16 GB AMD card. Everything here applies on top of upstream [llama.cpp](https://github.com/ggml-org/llama.cpp)
 at the commit named in `BASE`.
 
+## Quickstart
+
+Needs git, CMake, Ninja, a C++ compiler and the Vulkan headers and loader. The patches apply to upstream llama.cpp at the commit in `BASE`.
+
+    git clone https://github.com/SeldomSolemn/SolemnLlama
+    cd SolemnLlama
+    git clone https://github.com/ggml-org/llama.cpp ~/src/llama.cpp
+    ./apply.sh ~/src/llama.cpp ~/src/llama-final
+    ./build.sh ~/src/llama-final
+
+`apply.sh` makes a patched worktree in `~/src/llama-final`. `build.sh` configures with `-DGGML_VULKAN=ON`, builds `llama-server` and `llama-perplexity`, and installs them with the shortlist to `~/.local/opt/qwen-llama`. It stops if a `llama-server` from that directory is running.
+
+Run it with the `q3_kv` cache:
+
+    LD_LIBRARY_PATH=~/.local/opt/qwen-llama/bin LLAMA_MTP_SHORTLIST=~/.local/opt/qwen-llama/ids-general-50k.bin \
+    ~/.local/opt/qwen-llama/bin/llama-server -m <model.gguf> -dev Vulkan0 -ngl 99 --n-cpu-moe 0 \
+      -ot per_layer_token_embd=CPU -fa on --cache-type-k q3_kv --cache-type-v q3_kv -c <ctx> -np 1 -b 512 -ub 256 \
+      --spec-type draft-mtp,ngram-mod --spec-draft-sampling probabilistic \
+      --spec-draft-n-ubatch 64 -ctkd q4_0 -ctvd q4_0 --jinja
+
+`q3_kv` needs patches 0007-0011, which `apply.sh` applies. The launcher `qwen-stack` (`launcher/`) starts the same server with the settings of each mode.
+
 ## Mission
 
 Open, accessible, privacy-focused AI for everyone, on AMD hardware people can afford. See
