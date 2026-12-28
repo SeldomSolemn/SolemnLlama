@@ -31,6 +31,7 @@ int main(int argc, char ** argv) {
     if (!model) return 1;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = n_ctx; cp.n_batch = n_batch; cp.n_ubatch = n_ubatch; cp.type_k = GGML_TYPE_Q8_0; cp.type_v = GGML_TYPE_Q8_0;
+    if (const char * kv = getenv("VBENCH_KV")) { cp.type_k = cp.type_v = (ggml_type) atoi(kv); }   // VBENCH_KV=145: q3_kv (patches 0005-0011)
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED; cp.no_perf = true; cp.n_threads = 8; cp.n_threads_batch = 8;
     llama_context * ctx = llama_init_from_model(model, cp);
     if (!ctx) return 1;

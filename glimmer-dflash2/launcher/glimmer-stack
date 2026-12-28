@@ -10,6 +10,25 @@
 #                            (with the K/V cache in system memory; 170, 340 and 680 MiB more with it on the card)
 #   glimmer-stack --stop     stop it (only this launcher's server; Qwen and Loyal are left alone)
 #
+# A tree of drafts, since 2026-12-27 (patch 0013, the build in ~/.local/opt/glimmer-llama-tree): the drafter gives
+# 16 candidate tokens for each of the next positions, with a score for every pair of neighbours. Until now the
+# server took the best candidate of each position, 5 in a row, and checked that chain in one pass of 6 rows. With
+# --spec-draft-tree 6 the same 6 rows hold a tree: the open branch with the largest probability is added until
+# there are 5 drafted nodes, so a likely second choice for the next token gets a row in place of an unlikely fifth
+# token in a row. The main model picks its token at each node as before, and the branch is kept as far as that
+# token is one of the node's children, so every token is still the main model's choice, sampled or at
+# temperature 0. The branches share the cache of the conversation (no copy of the K/V, no VRAM: 14,054 MiB after
+# loading at 64k, 14,053 before). Measured with this launcher's flags, the chain against the tree, tok/s:
+#     chat answers, sampled (8 x 500 tokens)   59.4 -> 66.7     code at temperature 0     74.2 -> 77.0
+#     summaries of a 55,000-token document     50.0 -> 54.5
+#     summaries of a 100,000-token document with the K/V in system memory (128k)   38.1 -> 39.7
+#   A pass takes what it took (37.0 -> 37.6 ms in a short chat) and keeps 2.57 tokens where it kept 2.25; the
+#   first position is right 83% of the time where it was 64%. Text taken from the conversation by n-gram drafting
+#   is as fast as before. At temperature 0 the texts part from the undrafted ones at near-ties as the chain's do.
+#   GLIMMER_TREE=0 glimmer-stack drafts a chain as before; GLIMMER_TREE=4 or 5 checks a narrower tree (6 is the
+#   most: from 9 rows a pass takes twice as long on this card). All three modes use it whenever the drafter is
+#   loaded. Measurements, the techniques that were looked at and left out, and scripts: bench/ember in this folder.
+#
 # KV cache in system memory, since 2026-12-27 (patch 0012, the build in ~/.local/opt/glimmer-llama-kvoff): the
 # q3_kv K/V of the 13 layers that see the whole context can live in system memory that the card reads in place
 # (--kv-offload-dir; the directory is only a switch in this build, nothing is written to it). That K/V is 169 MiB
@@ -119,14 +138,15 @@
 #   so it is that program that may stutter. To leave the drafter out and keep ~1,500 MiB free:
 #   GLIMMER_DRAFT=ngram glimmer-stack (n-gram drafting only); GLIMMER_DRAFT=0 turns all drafting off.
 #
-# The server binary is its own copy in ~/.local/opt/glimmer-llama-kvoff: llama.cpp b13559 with the patches
-# of this folder (0001-0012), apart from the builds qwen-stack and loyal-stack run, so updating those does not
-# change this one. The build before it (patches 0001-0011, K/V on the card) stays in ~/.local/opt/glimmer-llama-kv:
-# GLIMMER_BUILD=kv glimmer-stack starts it. The one before that (patches 0001-0004, 8-bit cache) stays in
+# The server binary is its own copy in ~/.local/opt/glimmer-llama-tree: llama.cpp b13559 with the patches
+# of this folder (0001-0014), apart from the builds qwen-stack and loyal-stack run, so updating those does not
+# change this one. The build before it (patches 0001-0012, drafts a chain) stays in
+# ~/.local/opt/glimmer-llama-kvoff: GLIMMER_BUILD=kvoff glimmer-stack starts it. The one before that (patches
+# 0001-0011, K/V on the card) stays in ~/.local/opt/glimmer-llama-kv: GLIMMER_BUILD=kv glimmer-stack starts it. The one before that (patches 0001-0004, 8-bit cache) stays in
 # ~/.local/opt/glimmer-llama-speed2: GLIMMER_BUILD=speed2 glimmer-stack starts it. The launcher falls back from
 # one to the next, saying so, when the newer one is not installed. GLIMMER_BUILD=upstream starts the unpatched b13559 in ~/.local/opt/glimmer-llama-speed. The
 # build before that (b13257, ~/.local/opt/glimmer-llama) is kept too: GLIMMER_BUILD=old glimmer-stack starts it,
-# with no drafting, exactly as before. The three oldest builds run the 8-bit cache. All five builds know the
+# with no drafting, exactly as before. The three oldest builds run the 8-bit cache. All six builds know the
 # model's chat format (messages addressed "to=self" for thinking, "to=commentary" before tool calls,
 # "to=user" for the answer) and return the thinking as reasoning_content, apart from the answer.
 #
@@ -157,26 +177,38 @@ set -euo pipefail
 MODEL=${GLIMMER_MODEL:-$HOME/models/Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf}
 # the drafter: Q3_K_S made with llama-quantize from ggml-org's BF16 conversion of meta-models/Muse-Glimmer-1.5-30B-assistant
 DRAFTER=${GLIMMER_DRAFTER:-$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf}
-KVOFF_OPT="$HOME/.local/opt/glimmer-llama-kvoff" # b13559 with patches 0001-0012 of this folder: 0012 adds the K/V in system memory
+TREE_OPT="$HOME/.local/opt/glimmer-llama-tree"   # b13559 with patches 0001-0014 of this folder: 0013 adds the speculative tree
+KVOFF_OPT="$HOME/.local/opt/glimmer-llama-kvoff" # b13559 with patches 0001-0012: 0012 adds the K/V in system memory, what this launcher ran until the tree
 KV_OPT="$HOME/.local/opt/glimmer-llama-kv"       # b13559 with patches 0001-0011: the K/V cache types below 4 bits, what this launcher ran until 2026-12-27
 NEW_OPT="$HOME/.local/opt/glimmer-llama-speed2"  # b13559 with patches 0001-0004, what this launcher ran until 2026-12-24
 UP_OPT="$HOME/.local/opt/glimmer-llama-speed"    # unpatched upstream b13559, what this launcher ran before the patches
 OLD_OPT="$HOME/.local/opt/glimmer-llama"         # b13257, what this launcher ran before the drafting
-OPT=$KVOFF_OPT
+OPT=$TREE_OPT
 case "${GLIMMER_BUILD:-}" in
+  kvoff) OPT=$KVOFF_OPT ;;
   old) OPT=$OLD_OPT ;;
   upstream) OPT=$UP_OPT ;;
   speed2) OPT=$NEW_OPT ;;
   kv) OPT=$KV_OPT ;;
-  *) [ -x "$OPT/bin/llama-server" ] || { echo "the build with the K/V in system memory is not installed ($KVOFF_OPT): using the one before it, with the K/V on the card"; OPT=$KV_OPT; }
+  *) [ -x "$OPT/bin/llama-server" ] || { echo "the build with the speculative tree is not installed ($TREE_OPT): using the one before it, which drafts a chain"; OPT=$KVOFF_OPT; }
+     [ -x "$OPT/bin/llama-server" ] || { echo "the build with the K/V in system memory is not installed ($KVOFF_OPT): using the one before it, with the K/V on the card"; OPT=$KV_OPT; }
      [ -x "$OPT/bin/llama-server" ] || { echo "the build with the q3_kv cache is not installed ($KV_OPT): using the one before it, with the 8-bit cache"; OPT=$NEW_OPT; }
      [ -x "$OPT/bin/llama-server" ] || { echo "the patched build is not installed ($NEW_OPT): using the unpatched one"; OPT=$UP_OPT; } ;;
 esac
 # the KV cache type of the main model and of the drafter: q3_kv, q4_kv or q8_0 (only the newest build knows the first two)
 KV=${GLIMMER_KV:-q3_kv}
 case "$KV" in q3_kv|q4_kv|q8_0) ;; *) echo "GLIMMER_KV=$KV is not a cache type this launcher runs (q3_kv, q4_kv, q8_0); using q3_kv"; KV=q3_kv ;; esac
-[ "$OPT" = "$KVOFF_OPT" ] || [ "$OPT" = "$KV_OPT" ] || KV=q8_0
+[ "$OPT" = "$TREE_OPT" ] || [ "$OPT" = "$KVOFF_OPT" ] || [ "$OPT" = "$KV_OPT" ] || KV=q8_0
 BIN="$OPT/bin"
+# the speculative tree (patch 0013), in all three modes: GLIMMER_TREE=N is the number of rows of a checking pass,
+# 2 to 6 (the last sampled token and N - 1 drafted ones; the drafts stay at 5 tokens, so 6 is the most);
+# GLIMMER_TREE=0 drafts a chain as before. A build without the flag drafts a chain.
+TREE=${GLIMMER_TREE:-6}; TREE_ARGS=()
+case "$TREE" in ''|*[!0-9]*) echo "GLIMMER_TREE=$TREE is not a number of rows (0, or 2 to 6); using 6"; TREE=6 ;; esac
+[ "$TREE" -gt 6 ] && { echo "GLIMMER_TREE=$TREE: a pass checks 6 rows at the most here; using 6"; TREE=6; }
+[ "$TREE" -lt 2 ] && TREE=0
+if [ "$TREE" -gt 0 ] && ! grep -aqs -- '--spec-draft-tree' "$BIN/libllama-common.so.1"; then TREE=0; fi
+[ "$TREE" -gt 0 ] && TREE_ARGS=(--spec-draft-tree "$TREE")
 PORT=${GLIMMER_STACK_PORT:-${QWEN_STACK_PORT:-8081}}   # another port: for testing beside a running server
 LOGDIR="$HOME/.local/state/glimmer-stack"
 LOG="$LOGDIR/llama.log"; [ "$PORT" != 8081 ] && LOG="$LOGDIR/llama-$PORT.log"
@@ -234,14 +266,15 @@ layers_for() {
   else echo $(( (short * 13 + KVOFF_SAVE - 1) / KVOFF_SAVE )); fi
 }
 
-# this launcher's servers on our port: told apart from Qwen's and Loyal's by the binary they run (any of the four builds)
+# this launcher's servers on our port: told apart from Qwen's and Loyal's by the binary they run (any of this launcher's builds)
 server_pids() {
-  local p exe kvoff kv new up old
+  local p exe tree kvoff kv new up old
+  tree=$(readlink -f "$TREE_OPT/bin/llama-server")
   kvoff=$(readlink -f "$KVOFF_OPT/bin/llama-server"); kv=$(readlink -f "$KV_OPT/bin/llama-server")
   new=$(readlink -f "$NEW_OPT/bin/llama-server"); up=$(readlink -f "$UP_OPT/bin/llama-server"); old=$(readlink -f "$OLD_OPT/bin/llama-server")
   for p in $(pgrep -x llama-server || true); do
     exe=$(readlink -f "/proc/$p/exe" 2>/dev/null)
-    [ "$exe" = "$kvoff" ] || [ "$exe" = "$kv" ] || [ "$exe" = "$new" ] || [ "$exe" = "$up" ] || [ "$exe" = "$old" ] || continue
+    [ "$exe" = "$tree" ] || [ "$exe" = "$kvoff" ] || [ "$exe" = "$kv" ] || [ "$exe" = "$new" ] || [ "$exe" = "$up" ] || [ "$exe" = "$old" ] || continue
     [[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" =~ "--port $PORT " ]] && echo "$p"
   done
   return 0
@@ -358,16 +391,17 @@ mkdir -p "$LOGDIR"
 
 server_pid=""
 start_server() {   # $1: drafter | ngram | none
-  local spec=()
+  local spec=() how=$1
   case "$1" in
     # -b 512 -ub 256 --spec-draft-n-ubatch 32 keep the working buffers small: ~450 MiB less VRAM than the
     # defaults at the same speed (-ub 128 would save 60 more and read prompts 8% slower); the drafter's own
     # KV cache is given the main model's type and stays 8-bit in the build: all its layers look back 2,048 tokens
     drafter) spec=(--spec-type ngram-mod,draft-dflash2 -md "$DRAFTER" -ngld 99 --spec-draft-n-max 5
-                   -b 512 -ub 256 --spec-draft-n-ubatch 32 -ctkd "$KV" -ctvd "$KV") ;;
+                   -b 512 -ub 256 --spec-draft-n-ubatch 32 -ctkd "$KV" -ctvd "$KV" "${TREE_ARGS[@]}")
+             [ "$TREE" -gt 0 ] && how="drafter, a tree of $TREE rows a pass" ;;
     ngram)   spec=(--spec-type ngram-mod) ;;
   esac
-  echo "starting llama-server (Glimmer, mode: $MODE, ctx $CTX, KV cache: $KV, thinking: $EFFORT, drafting: $1)..."
+  echo "starting llama-server (Glimmer, mode: $MODE, ctx $CTX, KV cache: $KV, thinking: $EFFORT, drafting: $how)..."
   nohup env -u LLAMA_KV_OFFLOAD_PINNED -u LLAMA_KV_OFFLOAD_LAYERS "${KVOFF_ENV[@]}" LD_LIBRARY_PATH="$BIN" "$BIN/llama-server" \
     -m "$MODEL" \
     -dev Vulkan0 -ngl 99 -fa on \

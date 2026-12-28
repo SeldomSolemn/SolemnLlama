@@ -1,0 +1,148 @@
+ember-ctx64-chain	55000	54796	chat	1	186	722	257.4	1500	26093	57.49	3398	818	0.37	0.57	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 21:36:59
+ember-ctx64-chain	55000	54796	chat	2	186	408	455.8	1500	27190	55.17	3709	776	0.35	0.45	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 21:36:59
+ember-ctx64-chain	55000	54796	code	1	207	454	456.0	1500	18761	79.95	2486	1000	0.36	0.44	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 21:37:37
+ember-ctx64-chain	55000	54796	code	2	207	486	425.7	1500	17934	83.64	2549	1033	0.37	0.59	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 21:37:37
+ember-ctx64-chain	55000	54796	code-t0	1	207	341	607.8	400	5481	72.98	821	257	0.37	0.46	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 21:37:43
+ember-ctx64-chain	55000	54796	summary	1	54964	57996	947.7	256	5143	49.77	574	139	0.35	0.53	length		, Windows, Docker, package managers, or from source in Go.  The manual documents	2026-12-27 21:38:46
+ember-ctx64-chain	55000	54796	summary	2	1	77	13.0	256	5076	50.43	651	148	0.37	0.47	length		d Azure, FTP, SFTP, WebDAV, HDFS and others, plus virtual backends such as Crypt	2026-12-27 21:38:51
+ember-ctx64-chain	55000	54796	summary-t0	1	1	81	12.3	256	4542	56.36	579	160	0.37	0.46	length		e protocols.  The manual explains installation on Linux, macOS, Windows, Docker,	2026-12-27 21:38:56
+ember-ctx64-chain	55000	54796	fact	0.020	266	537	495.8	45	435	103.47	45	35	0.42	0.49	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 21:38:57
+ember-ctx64-chain	55000	54796	fact	0.157	16	252	63.6	48	622	77.23	55	36	0.42	1.97	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 21:38:58
+ember-ctx64-chain	55000	54796	fact	0.294	15	256	58.7	45	537	83.83	45	35	0.43	1.62	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 21:38:59
+ember-ctx64-chain	55000	54796	fact	0.431	14	263	53.1	45	584	77.08	45	35	0.41	1.56	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 21:39:00
+ember-ctx64-chain	55000	54796	fact	0.569	15	255	58.8	50	739	67.66	60	38	0.39	0.58	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 21:39:01
+ember-ctx64-chain	55000	54796	fact	0.706	15	242	62.1	45	581	77.48	50	34	0.40	0.55	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 21:39:02
+ember-ctx64-chain	55000	54796	fact	0.843	15	239	62.7	47	528	88.98	45	37	0.40	0.55	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 21:39:03
+ember-ctx64-chain	55000	54796	fact	0.980	15	259	57.9	45	561	80.15	45	35	0.40	0.80	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 21:39:04
+ember-ctx64-tree6	55000	54796	chat	1	186	721	258.0	1500	25087	59.79	3152	868	0.38	0.54	length		tance heating, it's *always* worth it.** Resistance heating has a COP of exactly	2026-12-27 21:40:06
+ember-ctx64-tree6	55000	54796	chat	2	186	564	329.9	1500	23892	62.78	3163	889	0.37	0.58	length		nning?  It never *stops* adding heat — even at -25°C it's still moving some heat	2026-12-27 21:40:06
+ember-ctx64-tree6	55000	54796	code	1	207	521	397.6	1500	18142	82.68	2375	1023	0.37	1.00	length		 len(expired)      # -- helpers ------------------------------------------------	2026-12-27 21:40:43
+ember-ctx64-tree6	55000	54796	code	2	207	334	620.5	1500	17970	83.47	2428	1025	0.37	0.66	length		pacity=128, default_ttl=None):         if capacity <= 0:             raise Value	2026-12-27 21:40:43
+ember-ctx64-tree6	55000	54796	code-t0	1	207	319	648.7	400	4803	83.28	747	273	0.39	0.44	length		e: ttl in seconds float.  Implement:  from collections import OrderedDict  =====	2026-12-27 21:40:48
+ember-ctx64-tree6	55000	54796	summary	1	54964	56586	971.3	256	4444	57.60	493	156	0.35	0.15	length		filesystems.  Rclone provides familiar equivalents of Unix commands such as copy	2026-12-27 21:41:49
+ember-ctx64-tree6	55000	54796	summary	2	1	72	13.8	256	4722	54.21	572	151	0.39	0.10	length		ck, hashsum, ls/lsl/lsd/lsf/lsjson, size, cat, rcat, copyurl, dedupe, about, and	2026-12-27 21:41:54
+ember-ctx64-tree6	55000	54796	summary-t0	1	1	75	13.3	256	4241	60.36	563	164	0.39	0.07	length		cluding Amazon S3, Google Drive, Google Cloud Storage, Microsoft Azure, Dropbox,	2026-12-27 21:41:58
+ember-ctx64-tree6	55000	54796	fact	0.020	266	556	478.6	45	471	95.58	45	35	0.41	0.26	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 21:41:59
+ember-ctx64-tree6	55000	54796	fact	0.157	16	257	62.3	48	636	75.51	50	37	0.42	0.22	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 21:42:00
+ember-ctx64-tree6	55000	54796	fact	0.294	15	339	44.3	45	607	74.10	45	35	0.41	0.64	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 21:42:01
+ember-ctx64-tree6	55000	54796	fact	0.431	14	249	56.2	45	602	74.71	45	35	0.42	0.06	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 21:42:02
+ember-ctx64-tree6	55000	54796	fact	0.569	15	257	58.3	50	778	64.23	60	37	0.40	0.12	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 21:42:03
+ember-ctx64-tree6	55000	54796	fact	0.706	15	261	57.4	45	604	74.53	45	35	0.43	0.12	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 21:42:04
+ember-ctx64-tree6	55000	54796	fact	0.843	15	264	56.8	47	667	70.52	50	36	0.40	0.19	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 21:42:05
+ember-ctx64-tree6	55000	54796	fact	0.980	15	263	57.1	45	600	74.98	45	35	0.42	0.04	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 21:42:06
+ember-off-chain	100000	99889	chat	1	186	739	251.6	1500	25932	57.84	3398	818	0.37	0.63	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 21:43:18
+ember-off-chain	100000	99889	chat	2	186	382	486.8	1500	27254	55.04	3709	776	0.36	0.71	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 21:43:18
+ember-off-chain	100000	99889	code	1	207	489	423.0	1500	18858	79.54	2486	1000	0.36	0.54	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 21:43:56
+ember-off-chain	100000	99889	code	2	207	459	450.5	1500	17940	83.61	2549	1033	0.37	0.53	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 21:43:56
+ember-off-chain	100000	99889	code-t0	1	207	332	623.6	400	5510	72.60	821	257	0.37	0.50	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 21:44:02
+ember-off-chain	100000	99889	summary	1	100057	116907	855.9	256	5937	43.12	486	157	0.34	0.50	length		`, `md5sum`, `sha1sum`, `size`, `about`, `delete`, `purge`, `mount`, `nfsmount`,	2026-12-27 21:46:05
+ember-off-chain	100000	99889	summary	2	1	110	9.1	256	7545	33.93	648	136	0.33	0.45	length		ing, checking, listing, hashing, and bidirectional synchronization. The document	2026-12-27 21:46:12
+ember-off-chain	100000	99889	summary-t0	1	1	114	8.8	256	6967	36.74	596	146	0.33	0.45	length		ion, chunking, hashing, and joining.  Rclone can be installed as a single binary	2026-12-27 21:46:20
+ember-off-chain	100000	99889	fact	0.020	266	793	335.5	45	664	67.75	50	34	0.38	0.47	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 21:46:21
+ember-off-chain	100000	99889	fact	0.157	16	321	49.9	47	778	60.40	50	36	0.42	0.40	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 21:46:23
+ember-off-chain	100000	99889	fact	0.294	15	328	45.8	45	721	62.41	45	35	0.42	0.48	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 21:46:24
+ember-off-chain	100000	99889	fact	0.431	14	318	44.0	45	721	62.44	45	35	0.43	0.36	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 21:46:25
+ember-off-chain	100000	99889	fact	0.569	15	333	45.1	50	985	50.75	65	37	0.39	0.46	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 21:46:26
+ember-off-chain	100000	99889	fact	0.706	15	321	46.7	45	791	56.90	50	34	0.42	0.98	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 21:46:28
+ember-off-chain	100000	99889	fact	0.843	15	318	47.2	45	851	52.90	55	33	0.40	0.49	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 21:46:29
+ember-off-chain	100000	99889	fact	0.980	15	316	47.5	58	1032	56.20	70	43	0.39	0.53	stop	1:204857	 other? Search memory: red marten 204857. Answer six digits only.   ===== 204857	2026-12-27 21:46:30
+ember-off-tree6	100000	99889	chat	1	186	727	256.0	1500	25037	59.91	3152	868	0.39	0.55	length		tance heating, it's *always* worth it.** Resistance heating has a COP of exactly	2026-12-27 21:47:32
+ember-off-tree6	100000	99889	chat	2	186	552	336.8	1500	23755	63.14	3163	889	0.37	0.50	length		nning?  It never *stops* adding heat — even at -25°C it's still moving some heat	2026-12-27 21:47:32
+ember-off-tree6	100000	99889	code	1	207	491	421.4	1500	18247	82.21	2375	1023	0.37	0.48	length		 len(expired)      # -- helpers ------------------------------------------------	2026-12-27 21:48:10
+ember-off-tree6	100000	99889	code	2	207	331	625.8	1500	18326	81.85	2428	1025	0.37	0.52	length		pacity=128, default_ttl=None):         if capacity <= 0:             raise Value	2026-12-27 21:48:10
+ember-off-tree6	100000	99889	code-t0	1	207	328	630.3	400	4997	80.05	747	273	0.39	0.48	length		e: ttl in seconds float.  Implement:  from collections import OrderedDict  =====	2026-12-27 21:48:15
+ember-off-tree6	100000	99889	summary	1	100057	116842	856.3	256	7008	36.53	531	147	0.35	0.46	length		binaries for Linux, macOS, and Windows, package managers, Docker, Snap, Ansible,	2026-12-27 21:50:19
+ember-off-tree6	100000	99889	summary	2	1	110	9.1	256	6715	38.12	497	155	0.38	0.42	length		FUSE or NFS, serve files over HTTP, WebDAV, FTP, SFTP, DLNA, and S3, and analyse	2026-12-27 21:50:26
+ember-off-tree6	100000	99889	summary-t0	1	1	111	9.0	256	7085	36.13	606	156	0.38	0.50	length		nty providers, including Amazon S3, Google Drive, Google Cloud Storage, Dropbox,	2026-12-27 21:50:34
+ember-off-tree6	100000	99889	fact	0.020	266	741	358.8	45	712	63.18	50	34	0.40	0.45	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 21:50:35
+ember-off-tree6	100000	99889	fact	0.157	16	322	49.6	47	953	49.31	55	35	0.41	0.38	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 21:50:37
+ember-off-tree6	100000	99889	fact	0.294	15	315	47.7	45	868	51.82	50	34	0.43	0.39	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 21:50:38
+ember-off-tree6	100000	99889	fact	0.431	14	318	44.0	45	879	51.18	50	34	0.42	0.50	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 21:50:39
+ember-off-tree6	100000	99889	fact	0.569	15	311	48.2	50	1020	49.01	60	37	0.41	0.46	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 21:50:41
+ember-off-tree6	100000	99889	fact	0.706	15	318	47.1	45	873	51.52	50	34	0.43	0.40	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 21:50:42
+ember-off-tree6	100000	99889	fact	0.843	15	318	47.1	45	943	47.70	55	33	0.42	0.40	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 21:50:43
+ember-off-tree6	100000	99889	fact	0.980	15	300	49.9	45	867	51.93	50	34	0.41	0.47	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 21:50:45
+ember-f-ctx64-chain	55000	54796	chat	1	186	716	259.8	1500	26058	57.56	3398	818	0.36	0.45	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 22:00:56
+ember-f-ctx64-chain	55000	54796	chat	2	186	360	516.1	1500	27157	55.23	3709	776	0.35	0.43	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 22:00:56
+ember-f-ctx64-chain	55000	54796	code	1	207	430	481.0	1500	18765	79.94	2486	1000	0.36	0.46	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 22:01:33
+ember-f-ctx64-chain	55000	54796	code	2	207	464	446.1	1500	17894	83.83	2549	1033	0.36	0.54	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 22:01:33
+ember-f-ctx64-chain	55000	54796	code-t0	1	207	338	612.0	400	5487	72.90	821	257	0.37	0.42	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 22:01:39
+ember-f-ctx64-chain	55000	54796	summary	1	54964	57994	947.8	256	5151	49.70	574	139	0.35	0.47	length		, Windows, Docker, package managers, or from source in Go.  The manual documents	2026-12-27 22:02:43
+ember-f-ctx64-chain	55000	54796	summary	2	1	80	12.5	256	5082	50.38	651	148	0.37	0.64	length		d Azure, FTP, SFTP, WebDAV, HDFS and others, plus virtual backends such as Crypt	2026-12-27 22:02:48
+ember-f-ctx64-chain	55000	54796	summary-t0	1	1	82	12.3	256	4526	56.56	579	160	0.37	0.41	length		e protocols.  The manual explains installation on Linux, macOS, Windows, Docker,	2026-12-27 22:02:52
+ember-f-ctx64-chain	55000	54796	fact	0.020	266	535	497.1	45	440	102.16	45	35	0.42	0.41	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 22:02:53
+ember-f-ctx64-chain	55000	54796	fact	0.157	16	232	69.1	48	578	83.04	55	36	0.42	0.52	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 22:02:54
+ember-f-ctx64-chain	55000	54796	fact	0.294	15	268	56.0	45	528	85.21	45	35	0.42	0.37	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 22:02:55
+ember-f-ctx64-chain	55000	54796	fact	0.431	14	256	54.7	45	557	80.81	45	35	0.42	0.40	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 22:02:56
+ember-f-ctx64-chain	55000	54796	fact	0.569	15	250	59.9	50	725	69.01	60	38	0.40	0.91	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 22:02:57
+ember-f-ctx64-chain	55000	54796	fact	0.706	15	254	59.0	45	606	74.29	50	34	0.40	0.48	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 22:02:58
+ember-f-ctx64-chain	55000	54796	fact	0.843	15	255	58.9	47	563	83.51	45	37	0.40	0.53	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:02:59
+ember-f-ctx64-chain	55000	54796	fact	0.980	15	259	57.8	45	588	76.54	45	35	0.40	0.53	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 22:03:00
+ember-f-ctx64-tree6	55000	54796	chat	1	186	720	258.3	1500	24844	60.38	3152	868	0.38	0.43	length		tance heating, it's *always* worth it.** Resistance heating has a COP of exactly	2026-12-27 22:04:01
+ember-f-ctx64-tree6	55000	54796	chat	2	186	517	359.5	1500	23609	63.54	3163	889	0.37	0.53	length		nning?  It never *stops* adding heat — even at -25°C it's still moving some heat	2026-12-27 22:04:01
+ember-f-ctx64-tree6	55000	54796	code	1	207	458	451.8	1500	18131	82.73	2375	1023	0.36	0.44	length		 len(expired)      # -- helpers ------------------------------------------------	2026-12-27 22:04:39
+ember-f-ctx64-tree6	55000	54796	code	2	207	329	629.3	1500	18193	82.45	2428	1025	0.37	0.42	length		pacity=128, default_ttl=None):         if capacity <= 0:             raise Value	2026-12-27 22:04:39
+ember-f-ctx64-tree6	55000	54796	code-t0	1	207	330	628.1	400	4973	80.43	747	273	0.38	0.42	length		e: ttl in seconds float.  Implement:  from collections import OrderedDict  =====	2026-12-27 22:04:44
+ember-f-ctx64-tree6	55000	54796	summary	1	54964	57996	947.7	256	4482	57.12	493	156	0.35	0.44	length		filesystems.  Rclone provides familiar equivalents of Unix commands such as copy	2026-12-27 22:05:47
+ember-f-ctx64-tree6	55000	54796	summary	2	1	76	13.2	256	4917	52.07	572	151	0.38	0.45	length		ck, hashsum, ls/lsl/lsd/lsf/lsjson, size, cat, rcat, copyurl, dedupe, about, and	2026-12-27 22:05:52
+ember-f-ctx64-tree6	55000	54796	summary-t0	1	1	84	11.9	256	4475	57.21	563	164	0.38	0.44	length		cluding Amazon S3, Google Drive, Google Cloud Storage, Microsoft Azure, Dropbox,	2026-12-27 22:05:56
+ember-f-ctx64-tree6	55000	54796	fact	0.020	266	558	476.7	45	456	98.77	45	35	0.41	0.47	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 22:05:57
+ember-f-ctx64-tree6	55000	54796	fact	0.157	16	251	63.8	48	574	83.63	50	37	0.42	0.47	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 22:05:58
+ember-f-ctx64-tree6	55000	54796	fact	0.294	15	268	55.9	45	580	77.56	45	35	0.41	0.38	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 22:05:59
+ember-f-ctx64-tree6	55000	54796	fact	0.431	14	260	53.8	45	596	75.47	45	35	0.41	0.44	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 22:06:00
+ember-f-ctx64-tree6	55000	54796	fact	0.569	15	264	56.8	50	764	65.41	60	37	0.41	0.44	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 22:06:01
+ember-f-ctx64-tree6	55000	54796	fact	0.706	15	270	55.5	45	593	75.90	45	35	0.41	0.43	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 22:06:02
+ember-f-ctx64-tree6	55000	54796	fact	0.843	15	270	55.5	47	647	72.67	50	36	0.41	0.30	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:06:03
+ember-f-ctx64-tree6	55000	54796	fact	0.980	15	269	55.9	45	597	75.43	45	35	0.40	0.40	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 22:06:04
+ember-f-off-chain	100000	99889	chat	1	186	723	257.2	1500	26115	57.44	3398	818	0.37	0.49	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 22:07:11
+ember-f-off-chain	100000	99889	chat	2	186	387	480.6	1500	27254	55.04	3709	776	0.36	0.58	length		cal point where it *stops working*. It still moves some heat at -30°F. The limit	2026-12-27 22:07:11
+ember-f-off-chain	100000	99889	code	1	207	435	476.2	1500	18774	79.90	2486	1000	0.36	0.43	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 22:07:49
+ember-f-off-chain	100000	99889	code	2	207	499	414.9	1500	17884	83.87	2549	1033	0.36	0.43	length		------------------------  class TestLRUCache(TestCase):     def test_put_and_get	2026-12-27 22:07:49
+ember-f-off-chain	100000	99889	code-t0	1	207	342	605.5	400	5490	72.86	821	257	0.37	0.42	length		xpiry = monotonic + ttl if ttl else None (no expiry). If ttl <=0? Treat as =====	2026-12-27 22:07:54
+ember-f-off-chain	100000	99889	summary	1	100057	116788	856.7	256	5923	43.22	486	157	0.34	0.43	length		`, `md5sum`, `sha1sum`, `size`, `about`, `delete`, `purge`, `mount`, `nfsmount`,	2026-12-27 22:09:57
+ember-f-off-chain	100000	99889	summary	2	1	114	8.8	256	7517	34.06	648	136	0.33	0.42	length		ing, checking, listing, hashing, and bidirectional synchronization. The document	2026-12-27 22:10:05
+ember-f-off-chain	100000	99889	summary-t0	1	1	111	9.0	256	6921	36.99	596	146	0.33	0.41	length		ion, chunking, hashing, and joining.  Rclone can be installed as a single binary	2026-12-27 22:10:12
+ember-f-off-chain	100000	99889	fact	0.020	266	791	336.1	45	673	66.82	50	34	0.38	0.39	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 22:10:14
+ember-f-off-chain	100000	99889	fact	0.157	16	322	49.7	47	769	61.11	50	36	0.43	0.46	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 22:10:15
+ember-f-off-chain	100000	99889	fact	0.294	15	332	45.1	45	719	62.58	45	35	0.43	0.48	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 22:10:16
+ember-f-off-chain	100000	99889	fact	0.431	14	321	43.7	45	723	62.22	45	35	0.42	0.44	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 22:10:17
+ember-f-off-chain	100000	99889	fact	0.569	15	329	45.6	50	969	51.58	65	37	0.41	0.38	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 22:10:19
+ember-f-off-chain	100000	99889	fact	0.706	15	337	44.5	45	782	57.53	50	34	0.41	0.44	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 22:10:20
+ember-f-off-chain	100000	99889	fact	0.843	15	336	44.6	45	846	53.19	55	33	0.41	0.49	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:10:21
+ember-f-off-chain	100000	99889	fact	0.980	15	332	45.2	58	1038	55.89	70	43	0.41	0.36	stop	1:204857	 other? Search memory: red marten 204857. Answer six digits only.   ===== 204857	2026-12-27 22:10:23
+ember-f-off-tree6	100000	99889	chat	1	186	719	258.6	1500	24837	60.39	3152	868	0.38	0.44	length		tance heating, it's *always* worth it.** Resistance heating has a COP of exactly	2026-12-27 22:11:25
+ember-f-off-tree6	100000	99889	chat	2	186	540	344.4	1500	23599	63.56	3163	889	0.37	0.50	length		nning?  It never *stops* adding heat — even at -25°C it's still moving some heat	2026-12-27 22:11:25
+ember-f-off-tree6	100000	99889	code	1	207	474	436.8	1500	18139	82.69	2375	1023	0.36	0.42	length		 len(expired)      # -- helpers ------------------------------------------------	2026-12-27 22:12:02
+ember-f-off-tree6	100000	99889	code	2	207	331	624.6	1500	18194	82.45	2428	1025	0.37	0.44	length		pacity=128, default_ttl=None):         if capacity <= 0:             raise Value	2026-12-27 22:12:02
+ember-f-off-tree6	100000	99889	code-t0	1	207	328	630.3	400	4973	80.44	747	273	0.39	0.45	length		e: ttl in seconds float.  Implement:  from collections import OrderedDict  =====	2026-12-27 22:12:07
+ember-f-off-tree6	100000	99889	summary	1	100057	116710	857.3	256	6613	38.71	531	147	0.35	0.44	length		binaries for Linux, macOS, and Windows, package managers, Docker, Snap, Ansible,	2026-12-27 22:14:11
+ember-f-off-tree6	100000	99889	summary	2	1	107	9.4	256	6275	40.80	497	155	0.34	0.48	length		FUSE or NFS, serve files over HTTP, WebDAV, FTP, SFTP, DLNA, and S3, and analyse	2026-12-27 22:14:17
+ember-f-off-tree6	100000	99889	summary-t0	1	1	111	9.0	256	6658	38.45	606	156	0.34	0.46	length		nty providers, including Amazon S3, Google Drive, Google Cloud Storage, Dropbox,	2026-12-27 22:14:24
+ember-f-off-tree6	100000	99889	fact	0.020	266	778	342.1	45	675	66.69	50	34	0.38	0.51	stop	1:978264	ss code of the blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 22:14:26
+ember-f-off-tree6	100000	99889	fact	0.157	16	318	50.4	47	848	55.43	55	35	0.42	0.40	stop	1:759924	ccess code of the red lynx depot is 759924.  Reply six digits only. ===== 759924	2026-12-27 22:14:27
+ember-f-off-tree6	100000	99889	fact	0.294	15	317	47.3	45	792	56.84	50	34	0.41	0.37	stop	1:858790	cess code of the blue ibis depot is 858790.  Reply six digits only. ===== 858790	2026-12-27 22:14:28
+ember-f-off-tree6	100000	99889	fact	0.431	14	321	43.6	45	800	56.24	50	34	0.42	0.42	stop	1:773494	ss code of the blue badger depot is 773494.  Reply six digits only. ===== 773494	2026-12-27 22:14:30
+ember-f-off-tree6	100000	99889	fact	0.569	15	320	46.9	50	930	53.77	60	37	0.39	0.39	stop	1:683484	e grey marten depot is 683484.  Also grey falcon etc. Answer 683484 ===== 683484	2026-12-27 22:14:31
+ember-f-off-tree6	100000	99889	fact	0.706	15	303	49.4	45	791	56.90	50	34	0.41	0.35	stop	1:294936	s code of the violet otter depot is 294936.  Reply six digits only. ===== 294936	2026-12-27 22:14:32
+ember-f-off-tree6	100000	99889	fact	0.843	15	298	50.3	45	851	52.87	55	33	0.40	0.37	stop	1:536396	ss code of the grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:14:34
+ember-f-off-tree6	100000	99889	fact	0.980	15	306	49.1	45	778	57.85	50	34	0.41	0.46	stop	1:204857	ess code of the red marten depot is 204857.  Reply six digits only. ===== 204857	2026-12-27 22:14:35
+ember-g-ctx64-chain	55000	54681	chat	1	186	711	261.6	1500	26065	57.55	3398	818	0.37	0.45	length		e coils or a gas furnace) running alongside it.  **The break-even temperature:**	2026-12-27 22:16:00
+ember-g-ctx64-chain	55000	54681	chat	2	186	372	500.5	1500	26958	55.64	3600	778	0.35	0.50	length		han your house's heat loss. The house keeps getting colder no matter what.  **2.	2026-12-27 22:16:00
+ember-g-ctx64-chain	55000	54681	code	1	207	451	459.3	1500	18763	79.94	2486	1000	0.36	0.43	length		         now = time.monotonic()             expired = [                 k for k,	2026-12-27 22:16:38
+ember-g-ctx64-chain	55000	54681	code	2	207	442	468.7	1500	18170	82.55	2430	1012	0.35	0.46	length		._data[key] = (value, expiry)      def delete(self, key):         """Remove *key	2026-12-27 22:16:38
+ember-g-ctx64-chain	55000	54681	code-t0	1	207	327	632.5	400	5604	71.37	751	248	0.36	0.40	length		Dict key -> (value, expiry) where expiry = None if no TTL or monotonic+ttl =====	2026-12-27 22:16:44
+ember-g-ctx64-chain	55000	54681	summary	1	54849	57888	947.5	337	6630	50.83	745	187	0.35	0.57	stop		cess codes: the blue weasel depot is 978264 and the grey falcon depot is 536396.	2026-12-27 22:17:48
+ember-g-ctx64-chain	55000	54681	summary	2	5	178	28.1	333	6689	49.78	740	184	0.36	0.50	stop		tartability, and can move data directly between providers without local storage.	2026-12-27 22:17:55
+ember-g-ctx64-chain	55000	54681	summary-t0	1	5	166	30.1	373	6467	57.67	715	229	0.36	0.53	stop		el depot access code is 978264, and the grey falcon depot access code is 536396.	2026-12-27 22:18:02
+ember-g-ctx64-chain	55000	54681	fact	0.020	266	557	477.3	49	743	65.92	80	32	0.39	0.52	stop	1:978264	cess code of blue weasel depot is 978264.  Reply six digits only.   ===== 978264	2026-12-27 22:18:03
+ember-g-ctx64-chain	55000	54681	fact	0.980	15	205	73.3	29	361	80.25	35	21	0.47	0.38	stop	1:536396	Find note: grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:18:04
+ember-g-ctx64-tree6	55000	54681	chat	1	186	714	260.4	1500	24546	61.11	3152	868	0.38	0.48	length		tance heating, it's *always* worth it.** Resistance heating has a COP of exactly	2026-12-27 22:19:04
+ember-g-ctx64-tree6	55000	54681	chat	2	186	339	549.2	1500	23292	64.40	3059	886	0.36	0.57	length		gas is often cheaper per unit of heat than electricity. At some temperature, the	2026-12-27 22:19:04
+ember-g-ctx64-tree6	55000	54681	code	1	207	468	442.7	1500	18065	83.03	2375	1023	0.36	0.42	length		 len(expired)      # -- helpers ------------------------------------------------	2026-12-27 22:19:41
+ember-g-ctx64-tree6	55000	54681	code	2	207	327	632.2	1500	17442	86.00	2303	1038	0.37	0.33	length		nce     remove_expired = purge_expired      def __len__(self):         with self	2026-12-27 22:19:41
+ember-g-ctx64-tree6	55000	54681	code-t0	1	207	327	632.6	400	4628	86.43	610	276	0.38	0.32	length		tl? Need distinguish? Simpler: if ttl is None: ttl = self._default_ttl. If =====	2026-12-27 22:19:46
+ember-g-ctx64-tree6	55000	54681	summary	1	54849	57718	950.3	360	6332	56.85	700	219	0.35	0.35	stop		cess codes: the blue weasel depot is 978264 and the grey falcon depot is 536396.	2026-12-27 22:20:50
+ember-g-ctx64-tree6	55000	54681	summary	2	5	179	27.9	335	5612	59.70	610	212	0.37	0.35	stop		codes: the blue weasel depot uses 978264, and the grey falcon depot uses 536396.	2026-12-27 22:20:56
+ember-g-ctx64-tree6	55000	54681	summary-t0	1	5	169	29.6	421	6463	65.14	705	279	0.36	0.34	stop		el depot access code is 978264, and the grey falcon depot access code is 536396.	2026-12-27 22:21:02
+ember-g-ctx64-tree6	55000	54681	fact	0.020	266	513	518.7	32	381	84.06	40	23	0.41	0.33	stop	1:978264	access code of blue weasel depot is 978264.  Reply six digits only. ===== 978264	2026-12-27 22:21:03
+ember-g-ctx64-tree6	55000	54681	fact	0.980	15	226	66.2	29	384	75.61	35	21	0.45	0.32	stop	1:536396	Find note: grey falcon depot is 536396.  Reply six digits only. ===== 536396	2026-12-27 22:21:04

@@ -1,0 +1,75 @@
+From cf24e503739e90be9c3f4f6c19ff78f8eca5ac86 Mon Sep 17 00:00:00 2001
+From: SeldomSolemn <326306651+SeldomSolemn@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:15:30 -0600
+Subject: [PATCH 14/14] common: LLAMA_DFLASH2_DUMP and LLAMA_SAMPLER_DUMP
+ record lattices and sampling distributions
+
+Measurement hooks, off unless the variable is set:
+
+- LLAMA_DFLASH2_DUMP=<file> appends, for every DFlash2 drafting round, a header (magic, pos0, last token, block
+  size, selector top-k, sequence) and for each drafted slot the selector's candidate tokens and its top-k x top-k
+  scores. The tokens the main model went on to write follow from the records themselves, so other ways to spend
+  the checking pass (wider or deeper trees, another beta) can be replayed on recorded rounds.
+- LLAMA_SAMPLER_DUMP=<file> appends, for every sampled token, the token and the distribution it was drawn from
+  after the sampler chain. Together with the lattices it gives the chance that a drafted token is kept under
+  matching and under rejection sampling.
+
+Not for normal use.
+---
+ common/sampling.cpp    | 15 +++++++++++++++
+ common/speculative.cpp | 13 +++++++++++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd984..7398f7a7b 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -659,6 +659,21 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+ 
+     id = cur_p.data[cur_p.selected].id;
+ 
++    // LLAMA_SAMPLER_DUMP=<file>: append the distribution each token was drawn from (measurement only)
++    {
++        static FILE * f_dump = getenv("LLAMA_SAMPLER_DUMP") ? fopen(getenv("LLAMA_SAMPLER_DUMP"), "ab") : nullptr;
++        if (f_dump) {
++            const int32_t hdr[3] = { 0x4C534D50, (int32_t) id, (int32_t) cur_p.size };
++            fwrite(hdr, sizeof(int32_t), 3, f_dump);
++            for (size_t k = 0; k < cur_p.size; ++k) {
++                const int32_t tok = cur_p.data[k].id;
++                fwrite(&tok, sizeof(int32_t), 1, f_dump);
++                fwrite(&cur_p.data[k].p, sizeof(float), 1, f_dump);
++            }
++            fflush(f_dump);
++        }
++    }
++
+     if (grammar_first || !grammar_should_apply(gsmpl)) {
+         return id;
+     }
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index b32e1f418..ca3849158 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1832,6 +1832,19 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
+             const float * lattice = llama_get_embeddings_nextn(ctx_dft);
+             GGML_ASSERT(lattice && "DFlash2 selector produced no lattice");
+ 
++            // LLAMA_DFLASH2_DUMP=<file>: append the lattice of every round (measurement only)
++            {
++                static FILE * f_dump = getenv("LLAMA_DFLASH2_DUMP") ? fopen(getenv("LLAMA_DFLASH2_DUMP"), "ab") : nullptr;
++                if (f_dump) {
++                    const int32_t hdr[6] = { 0x4C324644, (int32_t) dp.pos0, (int32_t) dp.id_last, n_block_tokens, selector_top_k, (int32_t) seq_id };
++                    fwrite(hdr, sizeof(int32_t), 6, f_dump);
++                    for (int32_t i = 1; i < n_block_tokens; ++i) {
++                        fwrite(lattice + (size_t) (beg + i) * n_embd_dec, sizeof(float), selector_top_k + (size_t) selector_top_k * selector_top_k, f_dump);
++                    }
++                    fflush(f_dump);
++                }
++            }
++
+             // DFlash2 can instead sample each step and hand q to the verifier for rejection sampling
+             const bool sample = params.probabilistic && dp.result_q;
+ 
+-- 
+2.98.0
+

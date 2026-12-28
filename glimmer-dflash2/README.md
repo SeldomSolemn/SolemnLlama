@@ -22,6 +22,15 @@ Two later changes are about the KV cache, and the launcher runs both:
   same output bit for bit. Writing with a long context is slower from there, so the launcher moves only as many
   layers as the card is short of VRAM for. Results: [`bench/kv-offload/RESULTS.md`](bench/kv-offload/RESULTS.md).
 
+One later change is about drafting again:
+
+- **2026-12-27, a tree of drafts.** Patch `0013` adds `--spec-draft-tree N`: the 6 rows of a checking pass hold
+  a tree of the drafter's candidates where they held one chain of 5 tokens. A pass costs the same and keeps 2.57
+  tokens where it kept 2.25: sampled chat goes from 59 to 67 tok/s with the same VRAM, and every token is still
+  the main model's choice. It came out of a look at four techniques of Ember Engine, a CUDA engine for the same
+  model; the other three were left out, with the measurements that say why. Patch `0014` adds two recording
+  hooks used for that. Results: [`bench/ember/RESULTS.md`](bench/ember/RESULTS.md).
+
 This is one model on one card. Nothing here was tested on other hardware.
 
 ## Step 2 (2026-12-22): kernel patches, and the drafter at 128K
@@ -193,9 +202,10 @@ neighbouring operations, and the logger adds 1-3 ms to a pass. Decisions were ma
 
 | File | What it is |
 |---|---|
-| `patches/` | For llama.cpp `6a72ead81`: `0001`-`0004` are the four patches of step 2, `0005`-`0011` the `q3_kv` cache, `0012` the K/V in system memory. |
+| `patches/` | For llama.cpp `6a72ead81`: `0001`-`0004` are the four patches of step 2, `0005`-`0011` the `q3_kv` cache, `0012` the K/V in system memory, `0013` the tree of drafts, `0014` two recording hooks for measurements. |
 | `launcher/glimmer-stack` | Starts the server on 127.0.0.1:8081 in `--64k` (default), `--128k` or `--256k`, and stops it with `--stop`. |
 | `bench/kv-offload/` | The K/V in system memory: [results](bench/kv-offload/RESULTS.md), [how it was measured](bench/kv-offload/README.md), scripts and result rows. |
+| `bench/ember/` | The tree of drafts and the Ember Engine techniques that were left out: [results](bench/ember/RESULTS.md), [how it was measured](bench/ember/README.md), scripts, simulations and result rows. |
 | `bench/results.tsv` | Every result row of both steps, dead ends included. |
 | `bench/kernel-sweeps.txt` | Step 2: pass times by column count for every kernel setting tried, the logits and perplexity comparisons, the kernel comparison and the backend tests. |
 | `bench/bench.py` | The benchmark: chat, code and edit prompts, and long prompts of about 30K, 58K and 110K tokens. |
@@ -229,8 +239,9 @@ Labels of step 1: `F-before` and `F-after` (64K), `H-before-128k` and `H-after-1
 
 The defaults are `$HOME/models/Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf` and
 `$HOME/models/glimmer-dflash/dflash-Muse-Glimmer-1.5-30B-Q3_K_S.gguf`. The server binary with patches
-`0001`-`0012` is expected in `~/.local/opt/glimmer-llama-kvoff/bin`. When it is not there the launcher falls back,
-saying so, to `glimmer-llama-kv` (patches `0001`-`0011`), then `glimmer-llama-speed2` (`0001`-`0004`, 8-bit cache),
+`0001`-`0014` is expected in `~/.local/opt/glimmer-llama-tree/bin`. When it is not there the launcher falls back,
+saying so, to `glimmer-llama-kvoff` (patches `0001`-`0012`, drafts a chain), then `glimmer-llama-kv` (patches
+`0001`-`0011`), then `glimmer-llama-speed2` (`0001`-`0004`, 8-bit cache),
 then the unpatched `glimmer-llama-speed`.
 
 The cache is `q3_kv`. Free VRAM a start needs, in MiB, with the drafter / without it:
@@ -246,9 +257,11 @@ The cache is `q3_kv`. Free VRAM a start needs, in MiB, with the drafter / withou
   fits on the card. `GLIMMER_KVOFF=1` moves all 13, `GLIMMER_KVOFF=0` keeps the K/V on the card.
 - **Drafter:** loaded when the figure above is free, otherwise the start goes with n-gram drafting only.
 - **Start check:** if the server comes up slow with the drafter, it starts again without it.
+- **Tree of drafts:** `--spec-draft-tree 6` in all three modes whenever the drafter is loaded. `GLIMMER_TREE=0`
+  drafts a chain as before, `GLIMMER_TREE=4` or `5` checks a narrower tree.
 - **Switches:** `GLIMMER_DRAFT=ngram` leaves the drafter out, `GLIMMER_DRAFT=0` turns all drafting off,
-  `GLIMMER_KV=q4_kv` and `GLIMMER_KV=q8_0` change the cache type (`q8_0` has no `--256k`), `GLIMMER_BUILD=kv`,
-  `speed2`, `upstream` and `old` run the older builds.
+  `GLIMMER_KV=q4_kv` and `GLIMMER_KV=q8_0` change the cache type (`q8_0` has no `--256k`), `GLIMMER_BUILD=kvoff`,
+  `kv`, `speed2`, `upstream` and `old` run the older builds.
 - **Thin margin (8-bit cache, step 2):** with the drafter about 700 MiB of VRAM stay free at 64K and 190-290 MiB at
   128K, with a desktop that holds 1,150 MiB (on 2026-12-20, with a fuller desktop, 250-450 MiB at 64K). In a test at
   64K where another program asked for 700 MiB, the server kept its speed and the other program got system memory
